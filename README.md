@@ -222,14 +222,17 @@ python gpa_group.py full Sample01 ^
 --theta <float>                  +x 到 g1 的角度, deg
 --mask-fwhm <float>              Gaussian mask 实空间 FWHM, nm
 --truncate-sigma <float>         mask 截断倍数
---amplitude-threshold <float>    amplitude 有效阈值
+--amplitude-threshold <float>    valid mask 幅值阈值；也可写 --valid-mask-threshold
 --no-peak-refine                 不做峰位拟合
 --search-radius <float>          峰位搜索半径, 1/nm
 --reference-order 1|2|3          reference system model 多项式阶数
 --with-relative-detrend          full 时额外执行 relative detrend
---skip-self-correction           full 时关闭默认的组内中间图 self correction
+--with-self-correction           full 时执行可选的组内中间图 self correction（默认不执行）
+--skip-self-correction           显式保持 self correction 关闭；不能与上一项同时使用
 --self-phase-source system_corrected|raw
                                  self correction 使用的相位来源，默认 system_corrected
+--mask-unwrapped-phase           用 valid_combined 处理 unwrapped phase
+--keep-complete-unwrapped        保留完整 unwrapped phase（默认；与上一项互斥）
 --interface-x-min <float>        分界线拟合 x 下限，默认 20 nm
 --interface-x-max <float>        分界线拟合 x 上限，默认 40 nm
 --strain-vmin <float>            应变 PNG colorbar 下限，默认 -0.015
@@ -264,11 +267,19 @@ relative detrend 只有明确执行时才生成：
 python gpa_group.py save_relative_detrended_png Sample01 --data-root data/raw --reference-dir data/reference --output-root results
 ```
 
-`full` 默认从组内按文件名排序后的中间一张图建立一次 self reference，并处理整组；结果写入每张图的 `self_corrected/`。单独保存 NPY 时使用 `save_self_corrected_npy`。如需使用 raw phase 作为组内参考：
+`full` 默认不执行 self correction。需要时加 `--with-self-correction`，程序从组内按文件名排序后的中间一张图建立一次 self reference，并把结果写入每张图的 `self_corrected/`。单独保存 NPY 时使用 `save_self_corrected_npy`。如需使用 raw phase 作为组内参考：
 
 ```bash
-python gpa_group.py save_self_corrected_png Sample01 --data-root data/raw --reference-dir data/reference --output-root results --self-phase-source raw
+python gpa_group.py full Sample01 --data-root data/raw --reference-dir data/reference --output-root results --with-self-correction --self-phase-source raw
 ```
+
+unwrapped phase 默认不使用 valid mask，保留完整场。需要恢复更新前的 mask 展开方式时使用：
+
+```bash
+python gpa_group.py full Sample01 --data-root data/raw --reference-dir data/reference --output-root results --export both --mask-unwrapped-phase --valid-mask-threshold 0.15
+```
+
+启用后，非晶/低有效区可成为 NaN，但拟合分界线以下的整块晶体区会被强制保留，不再因局部 amplitude 小于阈值产生大量孔洞。每次运行只能选择 mask 或完整相位模式，不能同时传入 `--mask-unwrapped-phase` 和 `--keep-complete-unwrapped`。
 
 ### 4.5 拼接一组样品结果
 
@@ -329,11 +340,30 @@ python gpa_group.py merge Sample01 --output-root results --merge-fill nan
 python gpa_group.py merge Sample01 --output-root results --merge-alignment bottom
 ```
 
-可选的“先拼位移、再计算整体应变”模块默认不执行。它必须读取数值 NPY，默认使用 `self_corrected` 位移：
+可选的“先拼位移、再计算整体应变”模块默认不执行。它必须读取数值 NPY，默认使用 `system_corrected` 位移：
 
 ```bash
 python gpa_group.py merge_displacement Sample01 --output-root results --export png
 python gpa_group.py merge_displacement Sample01 --output-root results --export both --merge-displacement-source system_corrected
+```
+
+合并时可选择仅在 PNG 中隐藏分界线以上的非晶区；数值 NPY 保持不变：
+
+```bash
+python gpa_group.py merge Sample01 --output-root results --export png --merge-remove-amorphous
+```
+
+还可在拼接前忽略每条接缝左右各 3 nm：第一张裁掉右侧，最后一张裁掉左侧，中间图同时裁掉左右两侧。默认不裁边：
+
+```bash
+python gpa_group.py merge Sample01 --output-root results --export both --merge-trim-seams
+python gpa_group.py merge_displacement Sample01 --output-root results --export both --merge-trim-seams --merge-seam-trim-nm 3
+```
+
+两项可同时使用，并同时适用于直接拼接应变和“先拼位移再求应变”：
+
+```bash
+python gpa_group.py merge Sample01 --output-root results --export both --merge-remove-amorphous --merge-trim-seams
 ```
 
 拼接和单图应变 PNG 默认统一使用 `[-0.015, 0.015]`，可通过 `--strain-vmin`、`--strain-vmax` 调整，颜色方案保持 `coolwarm`。
@@ -416,7 +446,7 @@ PNG 和 NPY 不再分开建目录；选择 `--export both` 时同名 PNG/NPY 放
 
 `full` 默认不执行 relative detrend。需要时使用 `--with-relative-detrend` 或单独执行 relative 命令。
 
-补充规则：raw unwrapped phase、后续位移和应变保留完整有限数值，不再用 `valid_combined` 写成 NaN；`valid_combined` 仅用于质量评价、relative ROI 和在默认 `20 nm < x < 40 nm` 范围内拟合水平非晶/晶体分界线。reference 平均相位和 system model 只在 `results/reference/` 计算、存储一次，输入及参数未变化时直接命中缓存。所有单图 raw/system 结果完成所需计算后，`full` 默认调用组内中间图相位生成 `self_corrected`。
+补充规则：raw unwrapped phase 默认保留完整有限数值；只有显式传入 `--mask-unwrapped-phase` 才使用 `valid_combined`，且分界线以下晶体区不受该 mask 影响。`valid_combined` 继续用于质量评价、relative ROI 和在默认 `20 nm < x < 40 nm` 范围内拟合水平非晶/晶体分界线。reference 平均相位和 system model 只在 `results/reference/` 计算、存储一次，输入及参数未变化时直接命中缓存。`self_corrected` 默认不执行，需使用 `--with-self-correction`。
 
 `merge` 流程：
 
@@ -447,3 +477,17 @@ pytest -q
 - Streamlit session state/button 文档。
 
 代码未复制 GPL 项目源码。项目许可证见 `pyproject.toml` 中的 MIT 声明；第三方依赖遵守各自许可证。
+
+## 9. 一键删除 NPY
+
+确认 PNG、JSON 和合并结果已检查完成后，删除指定样品产生的全部 NPY：
+
+```bash
+python gpa_group.py clean_npy Sample01 --output-root results
+```
+
+如需同时删除 `results/reference/` 中显式导出的 NPY 副本（不会删除共享 `reference_cache.npz`）：
+
+```bash
+python gpa_group.py clean_npy Sample01 --output-root results --include-reference-npy
+```

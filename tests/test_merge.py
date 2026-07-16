@@ -20,6 +20,8 @@ def _write_view(folder, *, height, width, value, dx=0.2, dy=0.3):
         np.save(folder / "self_corrected" / f"strain_self_corrected_{name}.npy", system)
     np.save(folder / "self_corrected" / "strain_self_corrected_ux_nm.npy", np.tile(np.arange(width, dtype=np.float32), (height, 1)))
     np.save(folder / "self_corrected" / "strain_self_corrected_uy_nm.npy", np.zeros((height, width), dtype=np.float32))
+    np.save(folder / "system_corrected" / "strain_system_corrected_ux_nm.npy", np.tile(np.arange(width, dtype=np.float32), (height, 1)))
+    np.save(folder / "system_corrected" / "strain_system_corrected_uy_nm.npy", np.zeros((height, width), dtype=np.float32))
     with open(folder / "raw" / "interface.json", "w", encoding="utf-8") as handle:
         json.dump({"y_nm": float((height - 2) * dy), "row_px": 1}, handle)
     with open(folder / "metadata.json", "w", encoding="utf-8") as handle:
@@ -67,8 +69,29 @@ def test_merge_interface_alignment_and_displacement_first(tmp_path):
     assert metadata["alignment"]["mode"] == "amorphous_crystal_interface"
     assert metadata["alignment"]["target_interface_y_nm"] == 4.0
 
-    displacement = merge_displacement_then_strain(
-        tmp_path / "results", "test", source="self_corrected", save_png=False, save_npy=True, fill_missing="nan"
-    )
+    displacement = merge_displacement_then_strain(tmp_path / "results", "test", save_png=False, save_npy=True, fill_missing="nan")
     assert (displacement.folder / "merged_epsilon_xx.npy").exists()
     assert np.load(displacement.folder / "merged_epsilon_xx.npy").shape[1] == 8
+    assert displacement.folder.name == "system_corrected"
+
+
+def test_merge_can_trim_seams_and_hide_amorphous_png(tmp_path):
+    sample = tmp_path / "results" / "test"
+    _write_view(sample / "view0000", height=5, width=4, value=10.0, dx=0.2, dy=1.0)
+    _write_view(sample / "view0001", height=5, width=4, value=20.0, dx=0.2, dy=1.0)
+    result = merge_sample_results(
+        tmp_path / "results",
+        "test",
+        save_png=True,
+        save_npy=True,
+        fill_missing="nan",
+        seam_trim_nm=0.2,
+        remove_amorphous_png=True,
+    )
+    merged = np.load(result.folder / "merge_raw_epsilon_xx.npy")
+    metadata = json.loads((result.folder / "merge_metadata.json").read_text(encoding="utf-8"))
+    assert merged.shape[1] == 6
+    assert metadata["remove_amorphous_png"] is True
+    assert metadata["alignment"]["seam_trim"]["enabled"] is True
+    assert metadata["alignment"]["seam_trim"]["views"][0]["right_px"] == 1
+    assert metadata["alignment"]["seam_trim"]["views"][1]["left_px"] == 1

@@ -129,6 +129,41 @@ def _read_interface(folder: Path) -> dict[str, Any]:
         return json.load(handle)
 
 
+def _trim_seam_edges(
+    arrays: list[np.ndarray],
+    image_folders: list[Path],
+    trim_nm: float,
+) -> tuple[list[np.ndarray], dict[str, Any]]:
+    if trim_nm <= 0 or len(arrays) <= 1:
+        return arrays, {"enabled": False, "trim_nm_each_side": 0.0, "views": []}
+    trimmed: list[np.ndarray] = []
+    views: list[dict[str, Any]] = []
+    last = len(arrays) - 1
+    for index, (array, folder) in enumerate(zip(arrays, image_folders)):
+        metadata = _read_metadata(folder)
+        dx_nm = float(metadata.get("dx_nm", 0.0))
+        if not np.isfinite(dx_nm) or dx_nm <= 0:
+            raise ValueError(f"invalid dx_nm for seam trimming: {folder}")
+        trim_px = max(1, int(round(trim_nm / dx_nm)))
+        left_px = 0 if index == 0 else trim_px
+        right_px = 0 if index == last else trim_px
+        stop = array.shape[1] - right_px if right_px else array.shape[1]
+        if left_px >= stop:
+            raise ValueError(f"seam trim {trim_nm} nm removes the entire view: {folder.name}")
+        trimmed.append(array[:, left_px:stop])
+        views.append(
+            {
+                "image": folder.name,
+                "left_px": left_px,
+                "right_px": right_px,
+                "left_nm": left_px * dx_nm,
+                "right_nm": right_px * dx_nm,
+                "retained_width_px": stop - left_px,
+            }
+        )
+    return trimmed, {"enabled": True, "trim_nm_each_side": trim_nm, "views": views}
+
+
 def _interface_aligned_concat(
     arrays: list[np.ndarray],
     image_folders: list[Path],
@@ -170,10 +205,16 @@ def _save_merge_mapping_png(
     max_pixels: int,
     vmin: float | None = None,
     vmax: float | None = None,
+    mask_above_row: float | None = None,
     dpi: int = 600,
 ) -> tuple[Path, float, float]:
     arr = np.asarray(array, dtype=np.float32)
+    source_height = arr.shape[0]
     arr = downsample_for_preview(arr, max_pixels=max_pixels).astype(float, copy=False)
+    if mask_above_row is not None:
+        display_row = int(np.ceil(float(mask_above_row) * arr.shape[0] / source_height))
+        arr = np.array(arr, copy=True)
+        arr[: max(0, min(display_row, arr.shape[0])), :] = np.nan
     vmin, vmax = _resolve_range(arr, vmin, vmax, percentile)
     width_px = max(1, arr.shape[1])
     height_px = max(1, arr.shape[0])
@@ -245,6 +286,8 @@ def merge_sample_results(
     alignment_mode: str = "interface",
     strain_vmin: float = -0.015,
     strain_vmax: float = 0.015,
+    remove_amorphous_png: bool = False,
+    seam_trim_nm: float = 0.0,
 ) -> MergeResult:
     sample_folder = Path(output_root) / sample_id
     if not sample_folder.exists():
@@ -270,6 +313,7 @@ def merge_sample_results(
                 warnings.append(f"optional self-corrected merge skipped: {exc}")
                 continue
             raise
+        arrays, seam_payload = _trim_seam_edges(arrays, image_folders, seam_trim_nm)
         if alignment_mode == "interface":
             merged, alignment_payload = _interface_aligned_concat(arrays, image_folders, fill_missing=fill_missing)
         elif alignment_mode == "bottom":
@@ -277,6 +321,9 @@ def merge_sample_results(
             alignment_payload = {"mode": "bottom"}
         else:
             raise ValueError(f"unsupported merge alignment mode: {alignment_mode}")
+        alignment_payload["seam_trim"] = seam_payload
+        if remove_amorphous_png and alignment_payload.get("mode") != "amorphous_crystal_interface":
+            raise ValueError("--merge-remove-amorphous requires interface alignment")
         x_nm, y_nm, extent, axis_warnings = _axis_from_metadata(image_folders, merged, alignment_payload)
         warnings.extend(axis_warnings)
         if save_npy:
@@ -293,6 +340,7 @@ def merge_sample_results(
                 extent=extent,
                 vmin=strain_vmin if "epsilon_" in output_name else None,
                 vmax=strain_vmax if "epsilon_" in output_name else None,
+                mask_above_row=alignment_payload.get("common_interface_row_px") if remove_amorphous_png else None,
             )
             written.append(str(path))
             colorbar_path = _save_merge_colorbar_png(
@@ -327,6 +375,7 @@ def merge_sample_results(
             "axis": axis_payload,
             "alignment": alignment_payload,
             "strain_range": [strain_vmin, strain_vmax],
+            "remove_amorphous_png": remove_amorphous_png,
             "targets": list(MERGE_TARGETS),
             "warnings": sorted(set(warnings)),
         },
@@ -347,7 +396,7 @@ def merge_displacement_then_strain(
     output_root: str | Path,
     sample_id: str,
     *,
-    source: str = "self_corrected",
+    source: str = "system_corrected",
     save_png: bool = True,
     save_npy: bool = False,
     png_max_pixels: int = 4_000_000,
@@ -355,6 +404,8 @@ def merge_displacement_then_strain(
     alignment_mode: str = "interface",
     strain_vmin: float = -0.015,
     strain_vmax: float = 0.015,
+    remove_amorphous_png: bool = False,
+    seam_trim_nm: float = 0.0,
 ) -> MergeResult:
     if source not in DISPLACEMENT_PATHS:
         raise ValueError(f"unsupported displacement merge source: {source}")
@@ -370,6 +421,7 @@ def merge_displacement_then_strain(
 
     def merge_component(relative_stem: str) -> tuple[np.ndarray, dict[str, Any]]:
         arrays = [_load_npy_or_png(image_folder, relative_stem, require_npy=True) for image_folder in image_folders]
+        arrays, seam_payload = _trim_seam_edges(arrays, image_folders, seam_trim_nm)
         if alignment_mode == "interface":
             merged, alignment = _interface_aligned_concat(arrays, image_folders, fill_missing=fill_missing)
         elif alignment_mode == "bottom":
@@ -377,6 +429,7 @@ def merge_displacement_then_strain(
             alignment = {"mode": "bottom"}
         else:
             raise ValueError(f"unsupported merge alignment mode: {alignment_mode}")
+        alignment["seam_trim"] = seam_payload
         return merged, alignment
 
     ux_array, alignment = merge_component(ux_stem)
@@ -390,6 +443,8 @@ def merge_displacement_then_strain(
     del uy_array
     uy = np.load(uy_path, mmap_mode="r")
     warnings: list[str] = []
+    if remove_amorphous_png and alignment.get("mode") != "amorphous_crystal_interface":
+        raise ValueError("--merge-remove-amorphous requires interface alignment")
     if uy_alignment != alignment:
         warnings.append("ux and uy alignment metadata differ")
 
@@ -445,6 +500,7 @@ def merge_displacement_then_strain(
                 max_pixels=png_max_pixels,
                 vmin=strain_vmin if "epsilon_" in name else None,
                 vmax=strain_vmax if "epsilon_" in name else None,
+                mask_above_row=alignment.get("common_interface_row_px") if remove_amorphous_png else None,
             )
             written.append(str(path))
             colorbar = _save_merge_colorbar_png(folder / f"{name}_colorbar.png", title=title, cmap="coolwarm", vmin=vmin, vmax=vmax)
@@ -464,6 +520,7 @@ def merge_displacement_then_strain(
             "alignment": alignment,
             "fill_missing": fill_missing,
             "strain_range": [strain_vmin, strain_vmax],
+            "remove_amorphous_png": remove_amorphous_png,
             "warnings": sorted(set(warnings)),
         },
     )

@@ -160,6 +160,7 @@ class PhaseConfig(BaseModel):
     convention_sign: Literal[-1] = -1
     unwrap: bool = True
     amplitude_threshold_relative: float = 0.15
+    apply_valid_mask_to_unwrapped: bool = False
 
 
 class InterfaceConfig(BaseModel):
@@ -190,7 +191,7 @@ class InterfaceConfig(BaseModel):
 
 
 class SelfCorrectionConfig(BaseModel):
-    enabled_by_default: bool = True
+    enabled_by_default: bool = False
     reference_index_mode: Literal["middle"] = "middle"
     phase_source: Literal["system_corrected", "raw"] = "system_corrected"
 

@@ -177,6 +177,7 @@ def save_png_previews(
             "g1_unwrapped": ("g1 unwrapped phase", "hsv", None, None, (1.0, 99.0)),
             "g2_unwrapped": ("g2 unwrapped phase", "hsv", None, None, (1.0, 99.0)),
             "valid_combined": ("valid combined mask", "gray", 0.0, 1.0, (0.0, 100.0)),
+            "phase_valid_mask": ("mask applied to unwrapped phase", "gray", 0.0, 1.0, (0.0, 100.0)),
         },
         "03_system_corrected": {
             "phi1_system": ("g1 system background", "hsv", None, None, (1.0, 99.0)),

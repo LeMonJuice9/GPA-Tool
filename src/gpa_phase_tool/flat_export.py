@@ -110,6 +110,7 @@ def _flat_arrays(ctx: ProcessingContext) -> dict[str, tuple[Any, str, str, float
                 "raw_g1_unwrapped": (raw["phi1_unwrapped"], "g1 unwrapped phase", "hsv", None, None, (1.0, 99.0)),
                 "raw_g2_unwrapped": (raw["phi2_unwrapped"], "g2 unwrapped phase", "hsv", None, None, (1.0, 99.0)),
                 "raw_valid_combined": (raw["valid_combined"], "valid combined mask", "gray", 0.0, 1.0, (0.0, 100.0)),
+                "raw_phase_valid_mask": (raw["phase_valid_mask"], "mask applied to unwrapped phase", "gray", 0.0, 1.0, (0.0, 100.0)),
             }
         )
     if "system_corrected" in ctx.data:
@@ -233,6 +234,18 @@ def export_flat_context(
     if "interface" in ctx.data.get("raw_phase", {}):
         write_json(out / "raw" / "interface.json", ctx.data["raw_phase"]["interface"])
         written.append(str(out / "raw" / "interface.json"))
+    if "raw_phase" in ctx.data:
+        write_json(
+            out / "raw" / "phase_mask.json",
+            {
+                "applied": bool(ctx.data["raw_phase"]["phase_mask_applied"]),
+                "amplitude_threshold_relative": ctx.config.phase.amplitude_threshold_relative,
+                "crystal_region_below_interface_protected": bool(
+                    ctx.data["raw_phase"]["phase_mask_applied"] and "interface" in ctx.data["raw_phase"]
+                ),
+            },
+        )
+        written.append(str(out / "raw" / "phase_mask.json"))
     if "self_corrected" in ctx.data:
         self_result = ctx.data["self_corrected"]
         write_json(

@@ -22,6 +22,7 @@ phase:
   convention_sign: -1
   unwrap: true
   amplitude_threshold_relative: 0.15
+  apply_valid_mask_to_unwrapped: false
 interface:
   enabled: true
   x_min_nm: 20.0
@@ -32,7 +33,7 @@ system_correction:
   polynomial_order: 3
   extrapolation: "forbid"
 self_correction:
-  enabled_by_default: true
+  enabled_by_default: false
   reference_index_mode: "middle"
   phase_source: "system_corrected"
 per_image_detrend:

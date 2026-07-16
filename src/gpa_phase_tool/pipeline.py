@@ -139,18 +139,8 @@ def run_raw_phase(ctx: ProcessingContext, *, detect_interface: bool = True) -> N
         v1 = default_valid_mask(b1["amplitude"], ctx.config.phase.amplitude_threshold_relative, border_px=border_px)
         v2 = default_valid_mask(b2["amplitude"], ctx.config.phase.amplitude_threshold_relative, border_px=border_px)
         combined = combine_valid_masks(v1, v2)
-        u1 = unwrap_valid_phase(b1["wrapped"], None)[0] if ctx.config.phase.unwrap else b1["wrapped"]
-        u2 = unwrap_valid_phase(b2["wrapped"], None)[0] if ctx.config.phase.unwrap else b2["wrapped"]
-        ctx.data["raw_phase"] = {
-            "g1": b1,
-            "g2": b2,
-            "phi1_unwrapped": u1,
-            "phi2_unwrapped": u2,
-            "valid_g1": v1,
-            "valid_g2": v2,
-            "valid_combined": combined,
-        }
         warnings: list[str] = []
+        interface = None
         if detect_interface and ctx.config.interface.enabled:
             try:
                 interface = fit_horizontal_interface(
@@ -161,9 +151,35 @@ def run_raw_phase(ctx: ProcessingContext, *, detect_interface: bool = True) -> N
                     x_max_nm=ctx.config.interface.x_max_nm,
                     min_column_valid_fraction=ctx.config.interface.min_column_valid_fraction,
                 )
-                ctx.data["raw_phase"]["interface"] = interface.to_dict()
             except ValueError as exc:
                 warnings.append(f"amorphous/crystal interface fit failed: {exc}")
+
+        phase_valid = None
+        if ctx.config.phase.apply_valid_mask_to_unwrapped:
+            phase_valid = combined.copy()
+            if interface is not None:
+                # The lower part of the displayed image is the crystalline
+                # sample. Preserve it completely even where amplitude-based
+                # valid_combined contains small holes.
+                first_crystal_row = int(np.ceil(interface.row_px))
+                phase_valid[first_crystal_row:, :] = True
+            elif detect_interface:
+                warnings.append("phase valid mask used without crystal-region protection because interface fitting failed")
+        u1 = unwrap_valid_phase(b1["wrapped"], phase_valid)[0] if ctx.config.phase.unwrap else b1["wrapped"]
+        u2 = unwrap_valid_phase(b2["wrapped"], phase_valid)[0] if ctx.config.phase.unwrap else b2["wrapped"]
+        ctx.data["raw_phase"] = {
+            "g1": b1,
+            "g2": b2,
+            "phi1_unwrapped": u1,
+            "phi2_unwrapped": u2,
+            "valid_g1": v1,
+            "valid_g2": v2,
+            "valid_combined": combined,
+            "phase_valid_mask": np.ones_like(combined, dtype=bool) if phase_valid is None else phase_valid,
+            "phase_mask_applied": bool(ctx.config.phase.apply_valid_mask_to_unwrapped),
+        }
+        if interface is not None:
+            ctx.data["raw_phase"]["interface"] = interface.to_dict()
         return warnings
 
     _run_stage(ctx, StageName.RAW_PHASE, ctx.config.phase.model_dump(), work)
@@ -392,6 +408,8 @@ def export_results(ctx: ProcessingContext) -> None:
                 "valid_g1": raw["valid_g1"],
                 "valid_g2": raw["valid_g2"],
                 "valid_combined": raw["valid_combined"],
+                "phase_valid_mask": raw["phase_valid_mask"],
+                "phase_mask_applied": raw["phase_mask_applied"],
             }
             if "interface" in raw:
                 groups["02_raw_phase"]["interface"] = raw["interface"]

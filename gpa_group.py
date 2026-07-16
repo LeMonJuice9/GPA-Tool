@@ -71,13 +71,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--png-max-pixels", type=int, default=4_000_000)
     parser.add_argument("--merge-fill", choices=["nearest", "nan"], default="nearest", help="How to fill missing top areas when views have different pixel heights.")
     parser.add_argument("--merge-alignment", choices=["interface", "bottom"], default="interface", help="Align views by the fitted amorphous/crystal interface (default), or retain legacy bottom alignment.")
-    parser.add_argument("--merge-displacement-source", choices=["raw", "system_corrected", "self_corrected", "relative_detrended"], default="self_corrected")
+    parser.add_argument("--merge-displacement-source", choices=["raw", "system_corrected", "self_corrected", "relative_detrended"], default="system_corrected")
+    parser.add_argument("--merge-remove-amorphous", action="store_true", help="Hide the region above the aligned amorphous/crystal interface in merged PNG files only.")
+    parser.add_argument("--merge-trim-seams", action="store_true", help="Trim both sides of internal seams before concatenation.")
+    parser.add_argument("--merge-seam-trim-nm", type=float, default=3.0, help="Physical width removed on each seam side when --merge-trim-seams is used.")
     parser.add_argument("--reference-order", type=int, default=3, choices=[1, 2, 3])
     parser.add_argument("--strain-source", choices=["auto", "raw", "system_corrected", "self_corrected", "relative_detrended", "decomposed"], default="decomposed")
     parser.add_argument("--with-relative-detrend", action="store_true", help="Run relative detrend during full/displacement actions. By default relative detrend is only run by relative_* actions.")
     parser.add_argument("--skip-detrend", action="store_true", help="Legacy option; relative detrend is skipped by default unless explicitly requested.")
     parser.add_argument("--skip-displacement-strain", action="store_true")
-    parser.add_argument("--skip-self-correction", action="store_true", help="Disable the default group-middle self correction during full processing.")
+    self_group = parser.add_mutually_exclusive_group()
+    self_group.add_argument("--with-self-correction", action="store_true", help="Enable optional group-middle self correction during full processing.")
+    self_group.add_argument("--skip-self-correction", action="store_true", help="Legacy explicit form for keeping optional self correction disabled.")
     parser.add_argument("--self-phase-source", choices=["system_corrected", "raw"], default=None)
     parser.add_argument("--interface-x-min", type=float)
     parser.add_argument("--interface-x-max", type=float)
@@ -92,7 +97,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--search-radius", type=float)
     parser.add_argument("--mask-fwhm", type=float)
     parser.add_argument("--truncate-sigma", type=float)
-    parser.add_argument("--amplitude-threshold", type=float)
+    phase_mask_group = parser.add_mutually_exclusive_group()
+    phase_mask_group.add_argument("--mask-unwrapped-phase", dest="mask_unwrapped_phase", action="store_true", help="Apply valid_combined to unwrapped phase outside the protected crystal region.")
+    phase_mask_group.add_argument("--keep-complete-unwrapped", dest="mask_unwrapped_phase", action="store_false", help="Keep complete unwrapped phase (default).")
+    parser.set_defaults(mask_unwrapped_phase=None)
+    parser.add_argument("--amplitude-threshold", "--valid-mask-threshold", dest="amplitude_threshold", type=float)
     return parser
 
 
@@ -124,6 +133,8 @@ def configure(args: argparse.Namespace, sample_id: str) -> GPAConfig:
         cfg.mask.truncate_sigma = args.truncate_sigma
     if args.amplitude_threshold is not None:
         cfg.phase.amplitude_threshold_relative = args.amplitude_threshold
+    if args.mask_unwrapped_phase is not None:
+        cfg.phase.apply_valid_mask_to_unwrapped = args.mask_unwrapped_phase
     if args.self_phase_source is not None:
         cfg.self_correction.phase_source = args.self_phase_source
     if args.interface_x_min is not None:
@@ -138,6 +149,8 @@ def configure(args: argparse.Namespace, sample_id: str) -> GPAConfig:
         cfg.output.strain_vmax = args.strain_vmax
     if cfg.output.strain_vmax <= cfg.output.strain_vmin:
         raise ValueError("--strain-vmax must be greater than --strain-vmin")
+    if args.merge_seam_trim_nm <= 0:
+        raise ValueError("--merge-seam-trim-nm must be positive")
     return cfg
 
 
@@ -200,7 +213,7 @@ def run_to_action(ctx, action: str, model=None, args=None, self_reference: SelfR
         return
     self_requested = action in {"self_corrected", "save_self_corrected_png", "save_self_corrected_npy"}
     should_run_self = self_requested or (
-        action == "full" and ctx.config.self_correction.enabled_by_default and not args.skip_self_correction
+        action == "full" and (args.with_self_correction or ctx.config.self_correction.enabled_by_default) and not args.skip_self_correction
     ) or args.strain_source == "self_corrected"
     if should_run_self:
         if self_reference is None:
@@ -243,6 +256,10 @@ def clean_generated_npy(output_root: str | Path, sample_id: str, *, include_refe
 def main() -> int:
     args = build_parser().parse_args()
     if args.action in {"merge", "merge_displacement"}:
+        if args.merge_seam_trim_nm <= 0:
+            raise ValueError("--merge-seam-trim-nm must be positive")
+        if args.strain_vmin is not None and args.strain_vmax is not None and args.strain_vmax <= args.strain_vmin:
+            raise ValueError("--strain-vmax must be greater than --strain-vmin")
         sample_id = Path(args.sample).name if Path(args.sample).exists() else args.sample
         save_png, save_npy = action_formats(args.action, args.export)
         common = dict(
@@ -253,6 +270,8 @@ def main() -> int:
             alignment_mode=args.merge_alignment,
             strain_vmin=args.strain_vmin if args.strain_vmin is not None else -0.015,
             strain_vmax=args.strain_vmax if args.strain_vmax is not None else 0.015,
+            remove_amorphous_png=args.merge_remove_amorphous,
+            seam_trim_nm=args.merge_seam_trim_nm if args.merge_trim_seams else 0.0,
         )
         if args.action == "merge_displacement":
             result = merge_displacement_then_strain(args.output_root, sample_id, source=args.merge_displacement_source, **common)
@@ -297,7 +316,7 @@ def main() -> int:
     self_reference = None
     prepared_middle = None
     self_needed = args.action in {"self_corrected", "save_self_corrected_png", "save_self_corrected_npy"} or (
-        args.action == "full" and cfg.self_correction.enabled_by_default and not args.skip_self_correction
+        args.action == "full" and (args.with_self_correction or cfg.self_correction.enabled_by_default) and not args.skip_self_correction
     ) or args.strain_source == "self_corrected"
     if self_needed:
         middle_path = files[len(files) // 2]

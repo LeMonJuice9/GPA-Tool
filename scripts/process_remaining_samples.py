@@ -20,6 +20,7 @@ def main() -> int:
     parser.add_argument("--output-root", default="results")
     parser.add_argument("--skip", action="append", default=["5-20251219-etch-1100nm"])
     parser.add_argument("--with-relative-detrend", action="store_true")
+    parser.add_argument("--with-self-correction", action="store_true")
     parser.add_argument("--with-displacement-merge", action="store_true", help="Also merge displacement first and then calculate strain.")
     parser.add_argument("--keep-npy", action="store_true", help="Keep numerical NPY files after merge instead of running clean_npy.")
     args = parser.parse_args()
@@ -52,6 +53,8 @@ def main() -> int:
                 ]
             if args.with_relative_detrend:
                 full_command.append("--with-relative-detrend")
+            if args.with_self_correction:
+                full_command.append("--with-self-correction")
             run_command(full_command)
             run_command(
                 [
