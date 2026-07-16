@@ -1,0 +1,9 @@
+description: "Example settings for standard unstrained Si reference phases."
+phase_a: "reference_phi_a.npy"
+phase_b: "reference_phi_b.npy"
+dx_nm: 0.02
+dy_nm: 0.02
+phase_unit: "rad"
+unwrapped: true
+g1_inv_nm: [5.20793, 0.0]
+g2_inv_nm: [0.0, 3.68256]

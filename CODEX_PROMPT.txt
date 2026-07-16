@@ -1,0 +1,194 @@
+请在当前代码仓库中实现一套可运行的“DM3 原子像 GPA 相位前处理工具”。
+
+开始前必须先阅读仓库根目录的 `AGENTS.md`，并把其中全部科学约定、数据结构、处理阶段、UI、输出和测试要求作为验收标准。不要只生成原型、界面骨架或伪代码，要实现能够从 DM3/合成图像一直运行到 raw phase、标准 Si system-corrected phase 和 relative affine-detrended phase 的完整项目。
+
+仓库中的真实测试数据位于 ./data/test，
+正式待处理数据位于 ./data/raw，
+标准无应变Si数据位于 ./data/reference_si。
+开发过程中只读这些DM3文件，不得覆盖或修改原始文件。
+请至少使用 ./data/test 中的文件完成一次真实DM3读取和端到端验证。
+
+项目目标
+========
+
+使用 Python 和 Streamlit，支持单文件及批量 DM3：
+
+1. 读取 DM3 原子像、像素数、pixel size、FOV 和 metadata；
+2. 生成带 `1/nm` 物理坐标的 FFT；
+3. 接收 `a,b,gamma,theta`，其中 a、b 为 g1、g2 模长，单位 `1/nm`；
+4. 可在 expected peak 附近进行亚像素拟合；
+5. 明确区分 g_expected、g_peak、mask center 和 phase reference；
+6. 根据实空间分辨率 FWHM 自动生成物理 q 空间圆形、3 sigma 截断的 Gaussian mask；
+7. 逆 FFT 得到 g1/g2 complex Bragg fields、amplitude、wrapped phase、unwrapped phase；
+8. 建立 amplitude/边界/用户 mask 组成的 valid mask；
+9. 导入标准无应变 Si 的 phi_a、phi_b，禁止直接插值 wrapped phase；先 unwrap，联合求系统位移场，在 nm 坐标上稳健拟合/插值，再投影回 phase 后矫正目标；
+10. 每张图可选 joint affine displacement detrend，使用用户 ROI 和 robust loss，结果明确命名为 relative/detrended，默认不自动执行；
+11. 每个 DM3 独立输出目录，保存全部中间数据、结果、参数、状态和 QC；
+12. Streamlit 为每个关键阶段提供执行按键，并显示 PENDING/RUNNING/COMPLETED/WARNING/FAILED/STALE；
+13. 状态同时存入 `st.session_state` 和输出目录 JSON；
+14. 当前阶段不计算应变、rotation、stress，不做 FEM。
+
+实施顺序
+========
+
+一、检查仓库
+------------
+
+- 列出已有文件；
+- 不覆盖用户已有数据和有效代码；
+- 若仓库为空，按 AGENTS.md 建立项目结构；
+- 创建/更新 README、pyproject、requirements、默认 YAML；
+- 记录开源参考和许可证。
+
+二、先实现可测试的核心库
+----------------------
+
+不要先把逻辑全部写进 Streamlit。优先实现：
+
+- DM3 reader adapter：RosettaSciIO 首选，ncempy fallback；
+- metadata normalization；
+- x/y、qx/qy 坐标；
+- g-vector construction；
+- FFT；
+- subpixel peak refinement；
+- Gaussian mask；
+- complex Bragg field；
+- phase demodulation；
+- amplitude quality mask；
+- phase unwrap；
+- standard Si system background model；
+- physical-grid resampling；
+- joint affine displacement detrend；
+- output/state persistence。
+
+统一采用：
+
+`phi_g = -2*pi*g dot u`
+
+并用 synthetic data 验证符号。
+
+三、建立合成测试和 demo
+---------------------
+
+即使没有真实 DM3，也必须验证核心算法。至少生成：
+
+- ideal lattice；
+- known g mismatch；
+- uniform affine displacement；
+- local Gaussian displacement；
+- low-frequency system distortion；
+- reference 和 target 使用不同图像尺寸/pixel grid；
+- baseline correction；
+- joint affine detrend。
+
+运行并修复全部测试。
+
+四、实现 Streamlit 页面
+----------------------
+
+页面使用中文，至少包含：
+
+- 文件与 metadata；
+- FFT 与 g；
+- mask 与 raw phase；
+- 标准 Si 系统矫正；
+- 每图 relative detrend；
+- 批处理与导出。
+
+每一步必须：
+
+- 有独立按键；
+- 检查前置依赖；
+- 有状态和进度；
+- 失败可重试；
+- 参数变化后下游状态变为 STALE；
+- 可对当前文件、选中文件和全部文件运行。
+
+五、真实数据兼容
+----------------
+
+若仓库没有 DM3 测试文件：
+
+- 不要伪造 parser 成功；
+- 用 mock/synthetic 数据完成自动测试；
+- 保留清晰的 DM3 错误信息；
+- README 说明如何放置和处理真实 DM3。
+
+若有真实 DM3：
+
+- 只读，不修改原文件；
+- 进行读取和最小端到端验证；
+- 不把大体积二进制结果提交到源码目录。
+
+关键约束
+========
+
+1. 原子像默认不旋转、不重采样、不缩放。
+2. 数组 row 向下，物理 y 向上，绘图和 g 定义必须一致。
+3. FFT 坐标必须使用 `1/nm`，不得用 FFT pixel 代替。
+4. mask 在物理 q 空间中为圆形。
+5. wrapped phase 显示范围固定 `[-pi,pi]`。
+6. 数值 phase 不得从 PNG 读取。
+7. 不得插值 wrapped phase。
+8. 标准 Si 背景优先在联合位移场上建模。
+9. 每图 detrend 必须标为 relative。
+10. 不要实现虚假的 `remove_thickness_effect()`。
+11. 低 amplitude 区使用 mask/NaN，不要美化填充。
+12. 一个文件失败不得中断整个批次。
+13. 所有自动 fallback 必须写 warning。
+14. 核心路径不得留下 TODO、pass、假按钮或未实现占位。
+15. 不得为了结果“看起来合理”自动调整 g 或背景。
+16. 所有拍摄属于同一校准组，无需实现校准组匹配页面。
+
+开源参考
+========
+
+优先阅读并理解：
+
+- Hÿtch, Snoeck & Kilaas, Ultramicroscopy 74 (1998) 131–146；
+- Strain++；
+- RosettaSciIO DigitalMicrograph reader；
+- scikit-image unwrap_phase；
+- pyGPA；
+- Streamlit session state/button 文档。
+
+遵守许可证；不要无说明复制 GPL 源码。
+
+验收要求
+========
+
+交付前运行：
+
+```bash
+pytest -q
+```
+
+尽可能运行：
+
+```bash
+pytest --cov=src --cov-report=term-missing
+```
+
+核心模块覆盖率目标不低于 80%。
+
+实际启动：
+
+```bash
+streamlit run app.py
+```
+
+确认页面可加载、所有关键按键存在、状态逻辑可用。
+
+最终回复必须提供：
+
+1. 实现摘要；
+2. 项目文件结构；
+3. 安装命令；
+4. 启动命令；
+5. 测试命令和结果；
+6. synthetic demo 使用方法；
+7. 真实 DM3 使用步骤；
+8. 已知限制；
+9. 仍需用户用真实数据验证的项目。
+
+请自主完成合理实现和测试，不要只给设计建议。除非确实缺少无法推断的物理输入，否则不要中途停止要求确认。

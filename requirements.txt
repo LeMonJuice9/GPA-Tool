@@ -1,0 +1,15 @@
+numpy>=1.24
+scipy>=1.10
+pandas>=2.0
+matplotlib>=3.7
+plotly>=5.18
+scikit-image>=0.21
+h5py>=3.9
+tifffile>=2023.7
+pyyaml>=6.0
+pydantic>=2.0
+streamlit>=1.32
+pytest>=7.4
+pytest-cov>=4.1
+rosettasciio>=0.6
+ncempy>=1.11
