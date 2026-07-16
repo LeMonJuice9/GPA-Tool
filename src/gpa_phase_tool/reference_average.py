@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
 from pathlib import Path
 import tempfile
 
@@ -10,7 +12,7 @@ from scipy.interpolate import RegularGridInterpolator
 from .calibration import SystemModel, build_system_model
 from .coordinates import real_space_axes
 from .flat_export import export_reference_average
-from .io_dm import scan_dm3
+from .io_dm import scan_dm3, sha256_file
 from .models import GPAConfig
 from .pipeline import load_context, run_raw_phase
 
@@ -23,6 +25,48 @@ class ReferenceAverageResult:
     valid_average: np.ndarray
     reference_paths: list[Path]
     output_folder: Path
+    cache_hit: bool = False
+
+
+def _reference_cache_key(paths: list[Path], config: GPAConfig) -> str:
+    payload = {
+        "inputs": [{"path": str(path.resolve()), "sha256": sha256_file(path)} for path in paths],
+        "g_vectors": config.g_vectors.model_dump(),
+        "mask": config.mask.model_dump(),
+        "phase": config.phase.model_dump(),
+        "system_correction": config.system_correction.model_dump(),
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def _load_cached_reference(out: Path, cache_key: str, paths: list[Path]) -> ReferenceAverageResult | None:
+    manifest_path = out / "reference_manifest.json"
+    cache_path = out / "reference_cache.npz"
+    if not manifest_path.exists() or not cache_path.exists():
+        return None
+    with open(manifest_path, "r", encoding="utf-8") as handle:
+        manifest = json.load(handle)
+    if manifest.get("cache_key") != cache_key:
+        return None
+    packed = np.load(cache_path)
+    model = SystemModel(
+        order=int(packed["order"]),
+        coeff_ux=np.asarray(packed["coeff_ux"], dtype=float),
+        coeff_uy=np.asarray(packed["coeff_uy"], dtype=float),
+        x_range=tuple(np.asarray(packed["x_range"], dtype=float)),
+        y_range=tuple(np.asarray(packed["y_range"], dtype=float)),
+        rms_ux=float(packed["rms_ux"]),
+        rms_uy=float(packed["rms_uy"]),
+    )
+    return ReferenceAverageResult(
+        model,
+        np.asarray(packed["phi1_average"], dtype=np.float32),
+        np.asarray(packed["phi2_average"], dtype=np.float32),
+        np.asarray(packed["valid_average"], dtype=bool),
+        paths,
+        out,
+        True,
+    )
 
 
 def _resample_unwrapped_to_base(
@@ -65,16 +109,20 @@ def build_average_reference_model(
     if not paths:
         raise FileNotFoundError(f"no reference DM3 files found in {reference_folder}")
 
+    out = Path(output_folder)
+    out.mkdir(parents=True, exist_ok=True)
+    cache_key = _reference_cache_key(paths, config)
+    cached = _load_cached_reference(out, cache_key, paths)
+    if cached is not None:
+        return cached
+
     sum_phi1: np.ndarray | None = None
     sum_phi2: np.ndarray | None = None
     count: np.ndarray | None = None
     first_ctx = None
     base_meta = None
     used: list[Path] = []
-    out = Path(output_folder)
-    out.mkdir(parents=True, exist_ok=True)
-
-    with tempfile.TemporaryDirectory(prefix="gpa_reference_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="gpa_reference_", dir=out) as tmp:
         work_config = config.model_copy(deep=True)
         work_config.output.root = tmp
         work_config.output.layout = "flat"
@@ -83,7 +131,7 @@ def build_average_reference_model(
         work_config.output.save_hdf5 = False
         for path in paths:
             ctx = load_context(path, work_config)
-            run_raw_phase(ctx)
+            run_raw_phase(ctx, detect_interface=False)
             if first_ctx is None:
                 first_ctx = ctx
                 base_meta = ctx.meta
@@ -154,5 +202,31 @@ def build_average_reference_model(
         already_unwrapped=True,
     )
     extent = (0.0, first_ctx.meta.fov_x_nm, 0.0, first_ctx.meta.fov_y_nm)
+    np.savez(
+        out / "reference_cache.npz",
+        phi1_average=phi1_avg,
+        phi2_average=phi2_avg,
+        valid_average=valid_avg,
+        order=model.order,
+        coeff_ux=model.coeff_ux,
+        coeff_uy=model.coeff_uy,
+        x_range=model.x_range,
+        y_range=model.y_range,
+        rms_ux=model.rms_ux,
+        rms_uy=model.rms_uy,
+    )
+    with open(out / "reference_manifest.json", "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "cache_key": cache_key,
+                "reference_paths": [str(path.resolve()) for path in used],
+                "model_order": model.order,
+                "model_rms_ux_nm": model.rms_ux,
+                "model_rms_uy_nm": model.rms_uy,
+            },
+            handle,
+            ensure_ascii=False,
+            indent=2,
+        )
     export_reference_average(out, phi1_avg, phi2_avg, valid_avg, config, save_png=save_png, save_npy=save_npy, png_max_pixels=png_max_pixels, extent=extent)
-    return ReferenceAverageResult(model, phi1_avg, phi2_avg, valid_avg, used, out)
+    return ReferenceAverageResult(model, phi1_avg, phi2_avg, valid_avg, used, out, False)

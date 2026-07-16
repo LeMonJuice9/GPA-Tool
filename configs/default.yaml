@@ -22,10 +22,19 @@ phase:
   convention_sign: -1
   unwrap: true
   amplitude_threshold_relative: 0.15
+interface:
+  enabled: true
+  x_min_nm: 20.0
+  x_max_nm: 40.0
+  min_column_valid_fraction: 0.1
 system_correction:
   model: "joint_displacement_polynomial"
   polynomial_order: 3
   extrapolation: "forbid"
+self_correction:
+  enabled_by_default: true
+  reference_index_mode: "middle"
+  phase_source: "system_corrected"
 per_image_detrend:
   enabled_by_default: false
   mode: "joint_affine_displacement"
@@ -36,3 +45,5 @@ output:
   save_npy: true
   save_float_tiff: true
   save_png_preview: true
+  strain_vmin: -0.015
+  strain_vmax: 0.015

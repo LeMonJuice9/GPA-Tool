@@ -13,27 +13,15 @@ def run_command(args: list[str]) -> None:
         raise RuntimeError(f"command failed with exit code {completed.returncode}")
 
 
-def delete_sample_npy(output_root: Path, sample_name: str) -> int:
-    results_root = output_root.resolve()
-    sample_root = (output_root / sample_name).resolve()
-    if not sample_root.exists():
-        raise FileNotFoundError(f"sample result folder not found: {sample_root}")
-    if results_root not in sample_root.parents and sample_root != results_root:
-        raise RuntimeError(f"refuse to delete NPY outside results root: {sample_root}")
-    count = 0
-    for path in sample_root.rglob("*.npy"):
-        if path.is_file():
-            path.unlink()
-            count += 1
-    return count
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description="Process all remaining sample groups and delete per-sample NPY outputs after merge.")
     parser.add_argument("--data-root", default="data/raw")
     parser.add_argument("--reference-dir", default="data/reference")
     parser.add_argument("--output-root", default="results")
     parser.add_argument("--skip", action="append", default=["5-20251219-etch-1100nm"])
+    parser.add_argument("--with-relative-detrend", action="store_true")
+    parser.add_argument("--with-displacement-merge", action="store_true", help="Also merge displacement first and then calculate strain.")
+    parser.add_argument("--keep-npy", action="store_true", help="Keep numerical NPY files after merge instead of running clean_npy.")
     args = parser.parse_args()
 
     data_root = Path(args.data_root)
@@ -48,8 +36,7 @@ def main() -> int:
         name = sample.name
         print(f"\n===== Processing sample: {name} =====", flush=True)
         try:
-            run_command(
-                [
+            full_command = [
                     sys.executable,
                     "gpa_group.py",
                     "full",
@@ -63,7 +50,9 @@ def main() -> int:
                     "--export",
                     "both",
                 ]
-            )
+            if args.with_relative_detrend:
+                full_command.append("--with-relative-detrend")
+            run_command(full_command)
             run_command(
                 [
                     sys.executable,
@@ -76,8 +65,23 @@ def main() -> int:
                     "nan",
                 ]
             )
-            deleted = delete_sample_npy(output_root, name)
-            print(f"Deleted {deleted} NPY file(s) under {output_root / name}", flush=True)
+            if args.with_displacement_merge:
+                run_command(
+                    [
+                        sys.executable,
+                        "gpa_group.py",
+                        "merge_displacement",
+                        name,
+                        "--output-root",
+                        args.output_root,
+                        "--export",
+                        "png",
+                        "--merge-fill",
+                        "nan",
+                    ]
+                )
+            if not args.keep_npy:
+                run_command([sys.executable, "gpa_group.py", "clean_npy", name, "--output-root", args.output_root])
         except Exception as exc:
             message = f"{name}: {exc}"
             failures.append(message)

@@ -157,6 +157,8 @@ def save_png_previews(
     max_pixels: int = 4_000_000,
     extent: tuple[float, float, float, float] | None = None,
     reciprocal_extent: tuple[float, float, float, float] | None = None,
+    strain_vmin: float = -0.015,
+    strain_vmax: float = 0.015,
 ) -> list[str]:
     specs: dict[str, dict[str, tuple[str, str, float | None, float | None, tuple[float, float]]]] = {
         "00_input": {
@@ -226,6 +228,9 @@ def save_png_previews(
             if value is None or isinstance(value, (str, int, float, bool, list, dict)):
                 continue
             title, cmap, vmin, vmax, percentile = spec
+            if "epsilon_" in key:
+                vmin = strain_vmin
+                vmax = strain_vmax
             path = folder / group_name / "png" / f"{key}.png"
             if group_name == "01_fft" and reciprocal_extent is not None:
                 plot_extent = reciprocal_extent

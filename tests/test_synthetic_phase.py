@@ -24,6 +24,8 @@ def test_ideal_lattice_unwrapped_phase_is_nearly_constant(tmp_path):
     valid = ctx.data["raw_phase"]["valid_combined"]
     phi = ctx.data["raw_phase"]["phi1_unwrapped"][valid]
     assert np.nanstd(phi - np.nanmedian(phi)) < 0.05
+    assert np.isfinite(ctx.data["raw_phase"]["phi1_unwrapped"]).all()
+    assert np.isfinite(ctx.data["raw_phase"]["phi2_unwrapped"]).all()
 
 
 def test_affine_displacement_phase_sign_and_scale(tmp_path):

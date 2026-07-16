@@ -6,6 +6,10 @@ from typing import Any
 
 import numpy as np
 import yaml
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 
 from .export import save_heatmap_png, write_json
 from .models import GPAConfig
@@ -33,6 +37,8 @@ def _category_for_name(name: str) -> str:
         return "system_corrected"
     if name.startswith("strain_system_corrected_"):
         return "system_corrected"
+    if name.startswith("self_") or name.startswith("strain_self_corrected_"):
+        return "self_corrected"
     if name.startswith("system_") or name.startswith("strain_system_background_"):
         return "system_background"
     if name.startswith("relative_") or name.startswith("strain_relative_"):
@@ -118,6 +124,19 @@ def _flat_arrays(ctx: ProcessingContext) -> dict[str, tuple[Any, str, str, float
                 "system_phi2_corrected_wrapped": (s["phi2_system_corrected_wrapped"], "g2 system-corrected wrapped", "hsv", -np.pi, np.pi, (0.0, 100.0)),
             }
         )
+    if "self_corrected" in ctx.data:
+        s = ctx.data["self_corrected"]
+        arrays.update(
+            {
+                "self_phi1_background": (s["phi1_self_background"], "g1 self background", "hsv", None, None, (1.0, 99.0)),
+                "self_phi2_background": (s["phi2_self_background"], "g2 self background", "hsv", None, None, (1.0, 99.0)),
+                "self_phi1_corrected": (s["phi1_self_corrected"], "g1 self-corrected phase", "hsv", None, None, (1.0, 99.0)),
+                "self_phi2_corrected": (s["phi2_self_corrected"], "g2 self-corrected phase", "hsv", None, None, (1.0, 99.0)),
+                "self_phi1_corrected_wrapped": (s["phi1_self_corrected_wrapped"], "g1 self-corrected wrapped", "hsv", -np.pi, np.pi, (0.0, 100.0)),
+                "self_phi2_corrected_wrapped": (s["phi2_self_corrected_wrapped"], "g2 self-corrected wrapped", "hsv", -np.pi, np.pi, (0.0, 100.0)),
+                "self_reference_overlap": (s["reference_overlap"], "self-reference overlap", "gray", 0.0, 1.0, (0.0, 100.0)),
+            }
+        )
     if "relative_detrended" in ctx.data:
         d = ctx.data["relative_detrended"]
         arrays.update(
@@ -191,10 +210,42 @@ def export_flat_context(
             extent = real_extent
             xlabel = "x (nm)"
             ylabel = "y (nm)"
+        if "epsilon_" in name:
+            vmin = ctx.config.output.strain_vmin
+            vmax = ctx.config.output.strain_vmax
         if save_npy:
             _save_npy(target, name, value, written)
         if save_png:
             _save_png(target, name, value, title, cmap, png_max_pixels, written, vmin=vmin, vmax=vmax, percentile=percentile, extent=extent, xlabel=xlabel, ylabel=ylabel)
+            if name == "raw_valid_combined" and "interface" in ctx.data.get("raw_phase", {}):
+                interface = ctx.data["raw_phase"]["interface"]
+                path = target / "raw_valid_combined.png"
+                fig, ax = plt.subplots(figsize=(6.4, 5.4), constrained_layout=True)
+                image = ax.imshow(np.asarray(value, dtype=float), origin="upper", cmap="gray", vmin=0.0, vmax=1.0, extent=real_extent, aspect="equal")
+                ax.axhline(float(interface["y_nm"]), color="red", linewidth=1.5, label=f"interface y={float(interface['y_nm']):.3f} nm")
+                ax.set_title("valid combined mask with amorphous/crystal interface")
+                ax.set_xlabel("x (nm)")
+                ax.set_ylabel("y (nm)")
+                ax.legend(loc="best")
+                fig.colorbar(image, ax=ax, shrink=0.86)
+                fig.savefig(path, dpi=180)
+                plt.close(fig)
+    if "interface" in ctx.data.get("raw_phase", {}):
+        write_json(out / "raw" / "interface.json", ctx.data["raw_phase"]["interface"])
+        written.append(str(out / "raw" / "interface.json"))
+    if "self_corrected" in ctx.data:
+        self_result = ctx.data["self_corrected"]
+        write_json(
+            out / "self_corrected" / "self_correction.json",
+            {
+                "reference_image": self_result["reference_image"],
+                "phase_source": self_result["phase_source"],
+                "phase_offset_g1_rad": self_result["phase_offset_g1_rad"],
+                "phase_offset_g2_rad": self_result["phase_offset_g2_rad"],
+                "warnings": self_result["warnings"],
+            },
+        )
+        written.append(str(out / "self_corrected" / "self_correction.json"))
     return written
 
 

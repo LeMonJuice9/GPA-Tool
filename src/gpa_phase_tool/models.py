@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 
 class StageStatus(str, Enum):
@@ -25,6 +25,7 @@ class StageName(str, Enum):
     MASK = "mask"
     RAW_PHASE = "raw_phase"
     SYSTEM_CORRECTION = "system_correction"
+    SELF_CORRECTION = "self_correction"
     DETREND = "detrend"
     DISPLACEMENT_STRAIN = "displacement_strain"
     EXPORT = "export"
@@ -161,6 +162,39 @@ class PhaseConfig(BaseModel):
     amplitude_threshold_relative: float = 0.15
 
 
+class InterfaceConfig(BaseModel):
+    enabled: bool = True
+    x_min_nm: float = 20.0
+    x_max_nm: float = 40.0
+    min_column_valid_fraction: float = 0.1
+
+    @field_validator("x_min_nm", "x_max_nm")
+    @classmethod
+    def nonnegative_bounds(cls, value: float) -> float:
+        if value < 0:
+            raise ValueError("interface x bounds must be non-negative")
+        return value
+
+    @field_validator("min_column_valid_fraction")
+    @classmethod
+    def valid_fraction(cls, value: float) -> float:
+        if not 0 < value <= 1:
+            raise ValueError("min_column_valid_fraction must be in (0, 1]")
+        return value
+
+    @model_validator(mode="after")
+    def ordered_bounds(self) -> "InterfaceConfig":
+        if self.x_min_nm >= self.x_max_nm:
+            raise ValueError("interface x_min_nm must be smaller than x_max_nm")
+        return self
+
+
+class SelfCorrectionConfig(BaseModel):
+    enabled_by_default: bool = True
+    reference_index_mode: Literal["middle"] = "middle"
+    phase_source: Literal["system_corrected", "raw"] = "system_corrected"
+
+
 class SystemCorrectionConfig(BaseModel):
     model: Literal["joint_displacement_polynomial"] = "joint_displacement_polynomial"
     polynomial_order: int = 3
@@ -182,6 +216,21 @@ class OutputConfig(BaseModel):
     save_png_preview: bool = True
     png_max_pixels: int = 4_000_000
     streamlit_preview_max_pixels: int = 1_000_000
+    strain_vmin: float = -0.015
+    strain_vmax: float = 0.015
+
+    @field_validator("strain_vmax")
+    @classmethod
+    def finite_strain_max(cls, value: float) -> float:
+        if not np.isfinite(value):
+            raise ValueError("strain_vmax must be finite")
+        return value
+
+    @model_validator(mode="after")
+    def ordered_strain_range(self) -> "OutputConfig":
+        if not np.isfinite(self.strain_vmin) or self.strain_vmin >= self.strain_vmax:
+            raise ValueError("strain_vmin must be finite and smaller than strain_vmax")
+        return self
 
 
 class GPAConfig(BaseModel):
@@ -190,7 +239,9 @@ class GPAConfig(BaseModel):
     g_vectors: GVectorConfig = Field(default_factory=GVectorConfig)
     mask: MaskConfig = Field(default_factory=MaskConfig)
     phase: PhaseConfig = Field(default_factory=PhaseConfig)
+    interface: InterfaceConfig = Field(default_factory=InterfaceConfig)
     system_correction: SystemCorrectionConfig = Field(default_factory=SystemCorrectionConfig)
+    self_correction: SelfCorrectionConfig = Field(default_factory=SelfCorrectionConfig)
     per_image_detrend: DetrendConfig = Field(default_factory=DetrendConfig)
     output: OutputConfig = Field(default_factory=OutputConfig)
 

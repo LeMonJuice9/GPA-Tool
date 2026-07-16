@@ -2,13 +2,14 @@ import json
 
 import numpy as np
 
-from gpa_phase_tool.merge import merge_sample_results
+from gpa_phase_tool.merge import merge_displacement_then_strain, merge_sample_results
 
 
 def _write_view(folder, *, height, width, value, dx=0.2, dy=0.3):
     (folder / "input_fft").mkdir(parents=True)
     (folder / "raw").mkdir()
     (folder / "system_corrected").mkdir()
+    (folder / "self_corrected").mkdir()
     image = np.full((height, width), value, dtype=np.float32)
     raw = np.full((height, width), value + 1.0, dtype=np.float32)
     system = np.full((height, width), value + 2.0, dtype=np.float32)
@@ -16,6 +17,11 @@ def _write_view(folder, *, height, width, value, dx=0.2, dy=0.3):
     for name in ("epsilon_xx", "epsilon_yy", "epsilon_xy"):
         np.save(folder / "raw" / f"strain_raw_{name}.npy", raw)
         np.save(folder / "system_corrected" / f"strain_system_corrected_{name}.npy", system)
+        np.save(folder / "self_corrected" / f"strain_self_corrected_{name}.npy", system)
+    np.save(folder / "self_corrected" / "strain_self_corrected_ux_nm.npy", np.tile(np.arange(width, dtype=np.float32), (height, 1)))
+    np.save(folder / "self_corrected" / "strain_self_corrected_uy_nm.npy", np.zeros((height, width), dtype=np.float32))
+    with open(folder / "raw" / "interface.json", "w", encoding="utf-8") as handle:
+        json.dump({"y_nm": float((height - 2) * dy), "row_px": 1}, handle)
     with open(folder / "metadata.json", "w", encoding="utf-8") as handle:
         json.dump({"dx_nm": dx, "dy_nm": dy}, handle)
 
@@ -25,7 +31,7 @@ def test_merge_bottom_aligns_and_orders_test_views(tmp_path):
     _write_view(sample / "EtchEdge", height=3, width=2, value=20.0)
     _write_view(sample / "EtchCenter", height=2, width=3, value=10.0)
 
-    result = merge_sample_results(tmp_path / "results", "test", save_png=False, save_npy=True, fill_missing="nan")
+    result = merge_sample_results(tmp_path / "results", "test", save_png=False, save_npy=True, fill_missing="nan", alignment_mode="bottom")
 
     merged = np.load(sample / "Merge" / "merge_raw_epsilon_xx.npy")
     assert result.ordered_images == ["EtchCenter", "EtchEdge"]
@@ -49,3 +55,20 @@ def test_merge_png_writes_mapping_and_separate_colorbar(tmp_path):
     assert (sample / "Merge" / "merge_raw_epsilon_xx.png").exists()
     assert (sample / "Merge" / "merge_raw_epsilon_xx_colorbar.png").exists()
     assert not (sample / "Merge" / "merge_raw_epsilon_xx.npy").exists()
+
+
+def test_merge_interface_alignment_and_displacement_first(tmp_path):
+    sample = tmp_path / "results" / "test"
+    _write_view(sample / "view0000", height=5, width=4, value=10.0, dy=1.0)
+    _write_view(sample / "view0001", height=7, width=4, value=20.0, dy=1.0)
+
+    result = merge_sample_results(tmp_path / "results", "test", save_png=False, save_npy=True, fill_missing="nan")
+    metadata = json.loads((result.folder / "merge_metadata.json").read_text(encoding="utf-8"))
+    assert metadata["alignment"]["mode"] == "amorphous_crystal_interface"
+    assert metadata["alignment"]["target_interface_y_nm"] == 4.0
+
+    displacement = merge_displacement_then_strain(
+        tmp_path / "results", "test", source="self_corrected", save_png=False, save_npy=True, fill_missing="nan"
+    )
+    assert (displacement.folder / "merged_epsilon_xx.npy").exists()
+    assert np.load(displacement.folder / "merged_epsilon_xx.npy").shape[1] == 8

@@ -49,12 +49,7 @@ def compute_displacement_strain(
     ux = ux.astype(np.float32, copy=False)
     uy = uy.astype(np.float32, copy=False)
 
-    dux_dx, dux_dy = _physical_gradients(ux, dx_nm, dy_nm)
-    duy_dx, duy_dy = _physical_gradients(uy, dx_nm, dy_nm)
-    epsilon_xx = dux_dx
-    epsilon_yy = duy_dy
-    epsilon_xy = (0.5 * (dux_dy + duy_dx)).astype(np.float32, copy=False)
-    rotation_xy = (0.5 * (duy_dx - dux_dy)).astype(np.float32, copy=False)
+    epsilon_xx, epsilon_yy, epsilon_xy, rotation_xy = compute_strain_from_displacement(ux, uy, dx_nm, dy_nm)
 
     for arr in (ux, uy, epsilon_xx, epsilon_yy, epsilon_xy, rotation_xy):
         arr[~valid_mask] = np.nan
@@ -69,3 +64,23 @@ def compute_displacement_strain(
         valid=valid_mask,
         source=source,
     )
+
+
+def compute_strain_from_displacement(
+    ux_nm: np.ndarray,
+    uy_nm: np.ndarray,
+    dx_nm: float,
+    dy_nm: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Differentiate an already assembled physical displacement field."""
+    ux = np.asarray(ux_nm, dtype=np.float32)
+    uy = np.asarray(uy_nm, dtype=np.float32)
+    if ux.shape != uy.shape or ux.ndim != 2:
+        raise ValueError("ux_nm and uy_nm must be same-shape 2D arrays")
+    dux_dx, dux_dy = _physical_gradients(ux, dx_nm, dy_nm)
+    duy_dx, duy_dy = _physical_gradients(uy, dx_nm, dy_nm)
+    epsilon_xx = dux_dx
+    epsilon_yy = duy_dy
+    epsilon_xy = (0.5 * (dux_dy + duy_dx)).astype(np.float32, copy=False)
+    rotation_xy = (0.5 * (duy_dx - dux_dy)).astype(np.float32, copy=False)
+    return epsilon_xx, epsilon_yy, epsilon_xy, rotation_xy

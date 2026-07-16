@@ -11,12 +11,14 @@ from .detrend import DetrendResult, joint_displacement_detrend
 from .export import append_log, ensure_result_tree, save_config, save_h5, save_metadata, save_npy_tree, save_png_previews, save_stage_state
 from .fft_tools import compute_fft_bundle
 from .gvector import expected_gvectors, resolve_gvectors
+from .interface import fit_horizontal_interface
 from .io_dm import read_dm3
 from .masks import gaussian_reciprocal_mask, mask_overlap_warnings
 from .models import GPAConfig, ImageData, StageName, StageState, StageStatus
 from .peak_fit import refine_two_peaks
 from .phase import bragg_field_from_masked_fft, unwrap_valid_phase
 from .quality import combine_valid_masks, default_valid_mask
+from .self_correction import SelfReference, apply_self_correction
 from .state import default_states, parameter_hash
 from .strain import DisplacementStrainResult, compute_displacement_strain
 
@@ -123,7 +125,7 @@ def run_masks(ctx: ProcessingContext) -> None:
     _run_stage(ctx, StageName.MASK, ctx.config.mask.model_dump(), work)
 
 
-def run_raw_phase(ctx: ProcessingContext) -> None:
+def run_raw_phase(ctx: ProcessingContext, *, detect_interface: bool = True) -> None:
     if "masks" not in ctx.data:
         run_masks(ctx)
 
@@ -137,8 +139,8 @@ def run_raw_phase(ctx: ProcessingContext) -> None:
         v1 = default_valid_mask(b1["amplitude"], ctx.config.phase.amplitude_threshold_relative, border_px=border_px)
         v2 = default_valid_mask(b2["amplitude"], ctx.config.phase.amplitude_threshold_relative, border_px=border_px)
         combined = combine_valid_masks(v1, v2)
-        u1 = unwrap_valid_phase(b1["wrapped"], v1)[0] if ctx.config.phase.unwrap else b1["wrapped"]
-        u2 = unwrap_valid_phase(b2["wrapped"], v2)[0] if ctx.config.phase.unwrap else b2["wrapped"]
+        u1 = unwrap_valid_phase(b1["wrapped"], None)[0] if ctx.config.phase.unwrap else b1["wrapped"]
+        u2 = unwrap_valid_phase(b2["wrapped"], None)[0] if ctx.config.phase.unwrap else b2["wrapped"]
         ctx.data["raw_phase"] = {
             "g1": b1,
             "g2": b2,
@@ -148,7 +150,21 @@ def run_raw_phase(ctx: ProcessingContext) -> None:
             "valid_g2": v2,
             "valid_combined": combined,
         }
-        return []
+        warnings: list[str] = []
+        if detect_interface and ctx.config.interface.enabled:
+            try:
+                interface = fit_horizontal_interface(
+                    combined,
+                    meta.dx_nm,
+                    meta.dy_nm,
+                    x_min_nm=ctx.config.interface.x_min_nm,
+                    x_max_nm=ctx.config.interface.x_max_nm,
+                    min_column_valid_fraction=ctx.config.interface.min_column_valid_fraction,
+                )
+                ctx.data["raw_phase"]["interface"] = interface.to_dict()
+            except ValueError as exc:
+                warnings.append(f"amorphous/crystal interface fit failed: {exc}")
+        return warnings
 
     _run_stage(ctx, StageName.RAW_PHASE, ctx.config.phase.model_dump(), work)
 
@@ -174,6 +190,36 @@ def run_system_correction(ctx: ProcessingContext, model: SystemModel) -> None:
         return result.get("warnings", [])
 
     _run_stage(ctx, StageName.SYSTEM_CORRECTION, ctx.config.system_correction.model_dump(), work)
+
+
+def run_self_correction(ctx: ProcessingContext, reference: SelfReference) -> dict[str, Any]:
+    if "raw_phase" not in ctx.data:
+        run_raw_phase(ctx)
+
+    def work():
+        if reference.phase_source == "system_corrected":
+            if "system_corrected" not in ctx.data:
+                raise ValueError("system_corrected phase is required by the self reference")
+            source = ctx.data["system_corrected"]
+            phi1 = source["phi1_system_corrected"]
+            phi2 = source["phi2_system_corrected"]
+        else:
+            phi1 = ctx.data["raw_phase"]["phi1_unwrapped"]
+            phi2 = ctx.data["raw_phase"]["phi2_unwrapped"]
+        result = apply_self_correction(
+            phi1,
+            phi2,
+            ctx.data["raw_phase"]["valid_combined"],
+            ctx.meta.dx_nm,
+            ctx.meta.dy_nm,
+            reference,
+            extrapolation=ctx.config.system_correction.extrapolation,
+        )
+        ctx.data["self_corrected"] = result
+        return result.get("warnings", [])
+
+    _run_stage(ctx, StageName.SELF_CORRECTION, {"reference": reference.source_image, "phase_source": reference.phase_source}, work)
+    return ctx.data["self_corrected"]
 
 
 def run_relative_detrend(ctx: ProcessingContext, roi: np.ndarray | None = None, mode: str | None = None) -> DetrendResult:
@@ -219,6 +265,9 @@ def _phase_pair_for_displacement(ctx: ProcessingContext, source: str = "auto") -
     if source == "system_corrected":
         s = ctx.data["system_corrected"]
         return s["phi1_system_corrected"], s["phi2_system_corrected"], source
+    if source == "self_corrected":
+        s = ctx.data["self_corrected"]
+        return s["phi1_self_corrected"], s["phi2_self_corrected"], source
     if source == "raw":
         r = ctx.data["raw_phase"]
         return r["phi1_unwrapped"], r["phi2_unwrapped"], source
@@ -239,7 +288,7 @@ def run_displacement_strain(ctx: ProcessingContext, source: str = "auto") -> Dis
             g["g2_reference"],
             ctx.meta.dx_nm,
             ctx.meta.dy_nm,
-            valid=ctx.data["raw_phase"]["valid_combined"],
+            valid=None,
             source=resolved_source,
         )
         ctx.data["displacement_strain"] = result
@@ -258,7 +307,7 @@ def _compute_displacement_strain_from_pair(ctx: ProcessingContext, phi1: np.ndar
         g["g2_reference"],
         ctx.meta.dx_nm,
         ctx.meta.dy_nm,
-        valid=ctx.data["raw_phase"]["valid_combined"],
+        valid=None,
         source=source,
     )
 
@@ -286,6 +335,16 @@ def run_decomposed_displacement_strain(ctx: ProcessingContext) -> dict[str, Disp
                 syscorr["phi1_system"],
                 syscorr["phi2_system"],
                 "system_background_phase",
+            )
+        if "self_corrected" in ctx.data:
+            selfcorr = ctx.data["self_corrected"]
+            results["self_corrected"] = _compute_displacement_strain_from_pair(
+                ctx, selfcorr["phi1_self_corrected"], selfcorr["phi2_self_corrected"], "self_corrected_phase"
+            )
+        if "relative_detrended" in ctx.data:
+            relative = ctx.data["relative_detrended"]
+            results["relative_detrended"] = _compute_displacement_strain_from_pair(
+                ctx, relative.phi1_relative, relative.phi2_relative, "relative_detrended_phase"
             )
         ctx.data["displacement_strain_decomposed"] = results
         return []
@@ -334,8 +393,12 @@ def export_results(ctx: ProcessingContext) -> None:
                 "valid_g2": raw["valid_g2"],
                 "valid_combined": raw["valid_combined"],
             }
+            if "interface" in raw:
+                groups["02_raw_phase"]["interface"] = raw["interface"]
         if "system_corrected" in ctx.data:
             groups["03_system_corrected"] = {k: v for k, v in ctx.data["system_corrected"].items() if k != "warnings"}
+        if "self_corrected" in ctx.data:
+            groups["04_self_corrected"] = {k: v for k, v in ctx.data["self_corrected"].items() if k != "warnings"}
         if "relative_detrended" in ctx.data:
             d = ctx.data["relative_detrended"]
             groups["04_relative_detrended"] = {
@@ -374,6 +437,8 @@ def export_results(ctx: ProcessingContext) -> None:
                 max_pixels=ctx.config.output.png_max_pixels,
                 extent=extent,
                 reciprocal_extent=reciprocal_extent,
+                strain_vmin=ctx.config.output.strain_vmin,
+                strain_vmax=ctx.config.output.strain_vmax,
             )
         ctx.save_common()
         return []

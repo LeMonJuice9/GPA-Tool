@@ -13,6 +13,7 @@ ORDER = [
     StageName.MASK,
     StageName.RAW_PHASE,
     StageName.SYSTEM_CORRECTION,
+    StageName.SELF_CORRECTION,
     StageName.DETREND,
     StageName.DISPLACEMENT_STRAIN,
     StageName.EXPORT,

@@ -15,6 +15,7 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import Normalize
 
 from .export import _resolve_range, downsample_for_preview, write_json
+from .strain import compute_strain_from_displacement
 
 
 MERGE_TARGETS: dict[str, tuple[str, str, str, tuple[float, float]]] = {
@@ -40,6 +41,9 @@ MERGE_TARGETS: dict[str, tuple[str, str, str, tuple[float, float]]] = {
         "coolwarm",
         (1.0, 99.0),
     ),
+    "merge_self_corrected_epsilon_xx": ("self_corrected/strain_self_corrected_epsilon_xx", "Merged self-corrected epsilon_xx", "coolwarm", (1.0, 99.0)),
+    "merge_self_corrected_epsilon_yy": ("self_corrected/strain_self_corrected_epsilon_yy", "Merged self-corrected epsilon_yy", "coolwarm", (1.0, 99.0)),
+    "merge_self_corrected_epsilon_xy": ("self_corrected/strain_self_corrected_epsilon_xy", "Merged self-corrected epsilon_xy", "coolwarm", (1.0, 99.0)),
 }
 
 
@@ -77,7 +81,7 @@ def _load_npy_or_png(image_folder: Path, relative_stem: str, *, require_npy: boo
     for stem in (categorized, legacy):
         npy_path = stem.with_suffix(".npy")
         if npy_path.exists():
-            return np.asarray(np.load(npy_path), dtype=np.float32)
+            return np.asarray(np.load(npy_path, mmap_mode="r"), dtype=np.float32)
     if require_npy:
         raise FileNotFoundError(f"missing numerical array for merge: {relative_stem}. Run with --export both or save the corresponding NPY first.")
     for stem in (categorized, legacy):
@@ -117,6 +121,44 @@ def _bottom_aligned_concat(arrays: list[np.ndarray], *, fill_missing: str) -> np
     return out
 
 
+def _read_interface(folder: Path) -> dict[str, Any]:
+    path = folder / "raw" / "interface.json"
+    if not path.exists():
+        raise FileNotFoundError(f"missing interface metadata: {path}; re-run raw/full processing or use --merge-alignment bottom")
+    with open(path, "r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _interface_aligned_concat(
+    arrays: list[np.ndarray],
+    image_folders: list[Path],
+    *,
+    fill_missing: str,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    interfaces = [_read_interface(folder) for folder in image_folders]
+    rows = np.asarray([float(item["row_px"]) for item in interfaces], dtype=float)
+    y_values = np.asarray([float(item["y_nm"]) for item in interfaces], dtype=float)
+    common_row = int(np.ceil(np.max(rows)))
+    row_offsets = [int(round(common_row - row)) for row in rows]
+    height = max(offset + array.shape[0] for offset, array in zip(row_offsets, arrays))
+    width = sum(array.shape[1] for array in arrays)
+    output = np.full((height, width), np.nan, dtype=np.float32)
+    x_offset = 0
+    for array, row_offset in zip(arrays, row_offsets):
+        output[row_offset : row_offset + array.shape[0], x_offset : x_offset + array.shape[1]] = array.astype(np.float32, copy=False)
+        x_offset += array.shape[1]
+    if fill_missing == "nearest":
+        output = _fill_missing_nearest(output)
+    return output, {
+        "mode": "amorphous_crystal_interface",
+        "target_interface_y_nm": float(np.mean(y_values)),
+        "common_interface_row_px": common_row,
+        "source_interface_y_nm": y_values.tolist(),
+        "source_interface_row_px": rows.tolist(),
+        "row_offsets_px": row_offsets,
+    }
+
+
 def _save_merge_mapping_png(
     path: Path,
     array: np.ndarray,
@@ -126,11 +168,13 @@ def _save_merge_mapping_png(
     extent: tuple[float, float, float, float],
     percentile: tuple[float, float],
     max_pixels: int,
+    vmin: float | None = None,
+    vmax: float | None = None,
     dpi: int = 600,
 ) -> tuple[Path, float, float]:
     arr = np.asarray(array, dtype=np.float32)
     arr = downsample_for_preview(arr, max_pixels=max_pixels).astype(float, copy=False)
-    vmin, vmax = _resolve_range(arr, None, None, percentile)
+    vmin, vmax = _resolve_range(arr, vmin, vmax, percentile)
     width_px = max(1, arr.shape[1])
     height_px = max(1, arr.shape[0])
     width_in = max(4.0, min(20.0, width_px / dpi))
@@ -167,7 +211,7 @@ def _save_merge_colorbar_png(
     return path
 
 
-def _axis_from_metadata(image_folders: list[Path], merged: np.ndarray) -> tuple[np.ndarray, np.ndarray, tuple[float, float, float, float], list[str]]:
+def _axis_from_metadata(image_folders: list[Path], merged: np.ndarray, alignment: dict[str, Any] | None = None) -> tuple[np.ndarray, np.ndarray, tuple[float, float, float, float], list[str]]:
     warnings: list[str] = []
     metas = [_read_metadata(folder) for folder in image_folders]
     dx_values = [float(meta.get("dx_nm", np.nan)) for meta in metas]
@@ -177,10 +221,16 @@ def _axis_from_metadata(image_folders: list[Path], merged: np.ndarray) -> tuple[
     if any(np.isfinite(value) and abs(value - dx) > max(dx, 1.0) * 1e-6 for value in dx_values):
         warnings.append("merge input dx_nm values differ; rough pixel concatenation used with first valid dx_nm")
     if any(np.isfinite(value) and abs(value - dy) > max(dy, 1.0) * 1e-6 for value in dy_values):
-        warnings.append("merge input dy_nm values differ; bottom alignment used with first valid dy_nm")
+        warnings.append("merge input dy_nm values differ; alignment used with first valid dy_nm")
     x_nm = np.arange(merged.shape[1], dtype=np.float32) * dx
-    y_nm = (merged.shape[0] - 1 - np.arange(merged.shape[0], dtype=np.float32)) * dy
-    extent = (0.0, float(merged.shape[1] * dx), 0.0, float(merged.shape[0] * dy))
+    if alignment and alignment.get("mode") == "amorphous_crystal_interface":
+        common_row = float(alignment["common_interface_row_px"])
+        target_y = float(alignment["target_interface_y_nm"])
+        y_nm = target_y + (common_row - np.arange(merged.shape[0], dtype=np.float32)) * dy
+        extent = (0.0, float(merged.shape[1] * dx), float(y_nm[-1] - 0.5 * dy), float(y_nm[0] + 0.5 * dy))
+    else:
+        y_nm = (merged.shape[0] - 1 - np.arange(merged.shape[0], dtype=np.float32)) * dy
+        extent = (0.0, float(merged.shape[1] * dx), 0.0, float(merged.shape[0] * dy))
     return x_nm, y_nm, extent, warnings
 
 
@@ -192,11 +242,14 @@ def merge_sample_results(
     save_npy: bool = False,
     png_max_pixels: int = 4_000_000,
     fill_missing: str = "nearest",
+    alignment_mode: str = "interface",
+    strain_vmin: float = -0.015,
+    strain_vmax: float = 0.015,
 ) -> MergeResult:
     sample_folder = Path(output_root) / sample_id
     if not sample_folder.exists():
         raise FileNotFoundError(f"sample result folder not found: {sample_folder}")
-    image_folders = sorted([p for p in sample_folder.iterdir() if p.is_dir() and p.name != "Merge"], key=image_sort_key)
+    image_folders = sorted([p for p in sample_folder.iterdir() if p.is_dir() and not p.name.startswith("Merge")], key=image_sort_key)
     if not image_folders:
         raise FileNotFoundError(f"no image result folders found under {sample_folder}")
 
@@ -205,13 +258,26 @@ def merge_sample_results(
     written: list[str] = []
     warnings: list[str] = []
     axis_payload: dict[str, Any] = {}
+    alignment_payload: dict[str, Any] = {"mode": "bottom"}
 
     for output_name, (relative_stem, title, cmap, percentile) in MERGE_TARGETS.items():
         arrays = []
-        for folder in image_folders:
-            arrays.append(_load_npy_or_png(folder, relative_stem, require_npy=not relative_stem.endswith("input_image")))
-        merged = _bottom_aligned_concat(arrays, fill_missing=fill_missing)
-        x_nm, y_nm, extent, axis_warnings = _axis_from_metadata(image_folders, merged)
+        try:
+            for folder in image_folders:
+                arrays.append(_load_npy_or_png(folder, relative_stem, require_npy=not relative_stem.endswith("input_image")))
+        except FileNotFoundError as exc:
+            if output_name.startswith("merge_self_corrected_"):
+                warnings.append(f"optional self-corrected merge skipped: {exc}")
+                continue
+            raise
+        if alignment_mode == "interface":
+            merged, alignment_payload = _interface_aligned_concat(arrays, image_folders, fill_missing=fill_missing)
+        elif alignment_mode == "bottom":
+            merged = _bottom_aligned_concat(arrays, fill_missing=fill_missing)
+            alignment_payload = {"mode": "bottom"}
+        else:
+            raise ValueError(f"unsupported merge alignment mode: {alignment_mode}")
+        x_nm, y_nm, extent, axis_warnings = _axis_from_metadata(image_folders, merged, alignment_payload)
         warnings.extend(axis_warnings)
         if save_npy:
             np.save(merge_folder / f"{output_name}.npy", merged)
@@ -225,6 +291,8 @@ def merge_sample_results(
                 max_pixels=png_max_pixels,
                 percentile=percentile,
                 extent=extent,
+                vmin=strain_vmin if "epsilon_" in output_name else None,
+                vmax=strain_vmax if "epsilon_" in output_name else None,
             )
             written.append(str(path))
             colorbar_path = _save_merge_colorbar_png(
@@ -257,9 +325,150 @@ def merge_sample_results(
             "ordered_images": [folder.name for folder in image_folders],
             "fill_missing": fill_missing,
             "axis": axis_payload,
+            "alignment": alignment_payload,
+            "strain_range": [strain_vmin, strain_vmax],
             "targets": list(MERGE_TARGETS),
             "warnings": sorted(set(warnings)),
         },
     )
     written.append(str(merge_folder / "merge_metadata.json"))
     return MergeResult(merge_folder, written, [folder.name for folder in image_folders], sorted(set(warnings)))
+
+
+DISPLACEMENT_PATHS = {
+    "raw": ("raw/strain_raw_ux_nm", "raw/strain_raw_uy_nm"),
+    "system_corrected": ("system_corrected/strain_system_corrected_ux_nm", "system_corrected/strain_system_corrected_uy_nm"),
+    "self_corrected": ("self_corrected/strain_self_corrected_ux_nm", "self_corrected/strain_self_corrected_uy_nm"),
+    "relative_detrended": ("relative_detrended/strain_relative_detrended_ux_nm", "relative_detrended/strain_relative_detrended_uy_nm"),
+}
+
+
+def merge_displacement_then_strain(
+    output_root: str | Path,
+    sample_id: str,
+    *,
+    source: str = "self_corrected",
+    save_png: bool = True,
+    save_npy: bool = False,
+    png_max_pixels: int = 4_000_000,
+    fill_missing: str = "nearest",
+    alignment_mode: str = "interface",
+    strain_vmin: float = -0.015,
+    strain_vmax: float = 0.015,
+) -> MergeResult:
+    if source not in DISPLACEMENT_PATHS:
+        raise ValueError(f"unsupported displacement merge source: {source}")
+    sample_folder = Path(output_root) / sample_id
+    if not sample_folder.exists():
+        raise FileNotFoundError(f"sample result folder not found: {sample_folder}")
+    image_folders = sorted([path for path in sample_folder.iterdir() if path.is_dir() and not path.name.startswith("Merge")], key=image_sort_key)
+    if not image_folders:
+        raise FileNotFoundError(f"no image result folders found under {sample_folder}")
+    ux_stem, uy_stem = DISPLACEMENT_PATHS[source]
+    folder = sample_folder / "MergeDisplacement" / source
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def merge_component(relative_stem: str) -> tuple[np.ndarray, dict[str, Any]]:
+        arrays = [_load_npy_or_png(image_folder, relative_stem, require_npy=True) for image_folder in image_folders]
+        if alignment_mode == "interface":
+            merged, alignment = _interface_aligned_concat(arrays, image_folders, fill_missing=fill_missing)
+        elif alignment_mode == "bottom":
+            merged = _bottom_aligned_concat(arrays, fill_missing=fill_missing)
+            alignment = {"mode": "bottom"}
+        else:
+            raise ValueError(f"unsupported merge alignment mode: {alignment_mode}")
+        return merged, alignment
+
+    ux_array, alignment = merge_component(ux_stem)
+    ux_path = folder / ("merged_ux_nm.npy" if save_npy else ".tmp_merged_ux_nm.npy")
+    np.save(ux_path, ux_array)
+    del ux_array
+    ux = np.load(ux_path, mmap_mode="r")
+    uy_array, uy_alignment = merge_component(uy_stem)
+    uy_path = folder / ("merged_uy_nm.npy" if save_npy else ".tmp_merged_uy_nm.npy")
+    np.save(uy_path, uy_array)
+    del uy_array
+    uy = np.load(uy_path, mmap_mode="r")
+    warnings: list[str] = []
+    if uy_alignment != alignment:
+        warnings.append("ux and uy alignment metadata differ")
+
+    metadata = [_read_metadata(image_folder) for image_folder in image_folders]
+    dx_nm = next(float(item["dx_nm"]) for item in metadata if float(item.get("dx_nm", 0)) > 0)
+    dy_nm = next(float(item["dy_nm"]) for item in metadata if float(item.get("dy_nm", 0)) > 0)
+    strain_names = ["merged_epsilon_xx", "merged_epsilon_yy", "merged_epsilon_xy", "merged_rotation_xy"]
+    strain_paths = [folder / (f"{name}.npy" if save_npy else f".tmp_{name}.npy") for name in strain_names]
+    if ux.size <= 20_000_000:
+        for path, values in zip(strain_paths, compute_strain_from_displacement(ux, uy, dx_nm, dy_nm)):
+            np.save(path, values)
+    else:
+        outputs = [np.lib.format.open_memmap(path, mode="w+", dtype=np.float32, shape=ux.shape) for path in strain_paths]
+        chunk_width = 1024
+        for start in range(0, ux.shape[1], chunk_width):
+            end = min(start + chunk_width, ux.shape[1])
+            halo_start = max(0, start - 1)
+            halo_end = min(ux.shape[1], end + 1)
+            chunks = compute_strain_from_displacement(ux[:, halo_start:halo_end], uy[:, halo_start:halo_end], dx_nm, dy_nm)
+            local_start = start - halo_start
+            local_end = local_start + end - start
+            for output, chunk in zip(outputs, chunks):
+                output[:, start:end] = chunk[:, local_start:local_end]
+        for output in outputs:
+            output.flush()
+        del outputs
+    exx, eyy, exy, rotation = [np.load(path, mmap_mode="r") for path in strain_paths]
+    x_nm, y_nm, extent, axis_warnings = _axis_from_metadata(image_folders, ux, alignment)
+    warnings.extend(axis_warnings)
+    values = {
+        "merged_ux_nm": (ux, "Merged ux displacement (nm)"),
+        "merged_uy_nm": (uy, "Merged uy displacement (nm)"),
+        "merged_epsilon_xx": (exx, "Strain from merged displacement: epsilon_xx"),
+        "merged_epsilon_yy": (eyy, "Strain from merged displacement: epsilon_yy"),
+        "merged_epsilon_xy": (exy, "Strain from merged displacement: epsilon_xy"),
+        "merged_rotation_xy": (rotation, "Rotation from merged displacement"),
+    }
+    written: list[str] = []
+    for name, (array, title) in values.items():
+        if save_npy:
+            target = folder / f"{name}.npy"
+            if not target.exists():
+                np.save(target, array)
+            written.append(str(target))
+        if save_png:
+            path, vmin, vmax = _save_merge_mapping_png(
+                folder / f"{name}.png",
+                array,
+                title=title,
+                cmap="coolwarm",
+                extent=extent,
+                percentile=(1.0, 99.0),
+                max_pixels=png_max_pixels,
+                vmin=strain_vmin if "epsilon_" in name else None,
+                vmax=strain_vmax if "epsilon_" in name else None,
+            )
+            written.append(str(path))
+            colorbar = _save_merge_colorbar_png(folder / f"{name}_colorbar.png", title=title, cmap="coolwarm", vmin=vmin, vmax=vmax)
+            written.append(str(colorbar))
+    if save_npy:
+        np.save(folder / "merge_x_nm.npy", x_nm)
+        np.save(folder / "merge_y_nm.npy", y_nm)
+        written.extend([str(folder / "merge_x_nm.npy"), str(folder / "merge_y_nm.npy")])
+    metadata_path = folder / "merge_metadata.json"
+    write_json(
+        metadata_path,
+        {
+            "sample_id": sample_id,
+            "source": source,
+            "method": "merge_displacement_then_differentiate",
+            "ordered_images": [image_folder.name for image_folder in image_folders],
+            "alignment": alignment,
+            "fill_missing": fill_missing,
+            "strain_range": [strain_vmin, strain_vmax],
+            "warnings": sorted(set(warnings)),
+        },
+    )
+    written.append(str(metadata_path))
+    if not save_npy:
+        for path in [ux_path, uy_path, *strain_paths]:
+            path.unlink(missing_ok=True)
+    return MergeResult(folder, written, [image_folder.name for image_folder in image_folders], sorted(set(warnings)))

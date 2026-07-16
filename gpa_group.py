@@ -7,7 +7,7 @@ import numpy as np
 
 from gpa_phase_tool.flat_export import export_flat_context, flat_image_folder
 from gpa_phase_tool.io_dm import scan_dm3
-from gpa_phase_tool.merge import merge_sample_results
+from gpa_phase_tool.merge import merge_displacement_then_strain, merge_sample_results
 from gpa_phase_tool.models import GPAConfig
 from gpa_phase_tool.pipeline import (
     load_context,
@@ -18,9 +18,11 @@ from gpa_phase_tool.pipeline import (
     run_masks,
     run_raw_phase,
     run_relative_detrend,
+    run_self_correction,
     run_system_correction,
 )
 from gpa_phase_tool.reference_average import build_average_reference_model
+from gpa_phase_tool.self_correction import SelfReference
 
 
 ACTION_PREFIXES = {
@@ -39,6 +41,9 @@ ACTION_PREFIXES = {
     "system_corrected": ("system_",),
     "save_system_corrected_png": ("system_",),
     "save_system_corrected_npy": ("system_",),
+    "self_corrected": ("self_", "strain_self_"),
+    "save_self_corrected_png": ("self_", "strain_self_"),
+    "save_self_corrected_npy": ("self_", "strain_self_"),
     "relative_detrended": ("relative_",),
     "save_relative_detrended_png": ("relative_",),
     "save_relative_detrended_npy": ("relative_",),
@@ -46,6 +51,8 @@ ACTION_PREFIXES = {
     "save_displacement_strain_png": ("strain_",),
     "save_displacement_strain_npy": ("strain_",),
     "merge": None,
+    "merge_displacement": None,
+    "clean_npy": None,
     "full": None,
 }
 
@@ -63,11 +70,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--export", choices=["png", "npy", "both", "none"], default="png", help="Export format for action/full.")
     parser.add_argument("--png-max-pixels", type=int, default=4_000_000)
     parser.add_argument("--merge-fill", choices=["nearest", "nan"], default="nearest", help="How to fill missing top areas when views have different pixel heights.")
+    parser.add_argument("--merge-alignment", choices=["interface", "bottom"], default="interface", help="Align views by the fitted amorphous/crystal interface (default), or retain legacy bottom alignment.")
+    parser.add_argument("--merge-displacement-source", choices=["raw", "system_corrected", "self_corrected", "relative_detrended"], default="self_corrected")
     parser.add_argument("--reference-order", type=int, default=3, choices=[1, 2, 3])
-    parser.add_argument("--strain-source", choices=["auto", "raw", "system_corrected", "relative_detrended", "decomposed"], default="decomposed")
+    parser.add_argument("--strain-source", choices=["auto", "raw", "system_corrected", "self_corrected", "relative_detrended", "decomposed"], default="decomposed")
     parser.add_argument("--with-relative-detrend", action="store_true", help="Run relative detrend during full/displacement actions. By default relative detrend is only run by relative_* actions.")
     parser.add_argument("--skip-detrend", action="store_true", help="Legacy option; relative detrend is skipped by default unless explicitly requested.")
     parser.add_argument("--skip-displacement-strain", action="store_true")
+    parser.add_argument("--skip-self-correction", action="store_true", help="Disable the default group-middle self correction during full processing.")
+    parser.add_argument("--self-phase-source", choices=["system_corrected", "raw"], default=None)
+    parser.add_argument("--interface-x-min", type=float)
+    parser.add_argument("--interface-x-max", type=float)
+    parser.add_argument("--strain-vmin", type=float)
+    parser.add_argument("--strain-vmax", type=float)
+    parser.add_argument("--include-reference-npy", action="store_true", help="For clean_npy only: also remove shared reference NPY cache files.")
     parser.add_argument("--a", type=float)
     parser.add_argument("--b", type=float)
     parser.add_argument("--gamma", type=float)
@@ -108,6 +124,20 @@ def configure(args: argparse.Namespace, sample_id: str) -> GPAConfig:
         cfg.mask.truncate_sigma = args.truncate_sigma
     if args.amplitude_threshold is not None:
         cfg.phase.amplitude_threshold_relative = args.amplitude_threshold
+    if args.self_phase_source is not None:
+        cfg.self_correction.phase_source = args.self_phase_source
+    if args.interface_x_min is not None:
+        cfg.interface.x_min_nm = args.interface_x_min
+    if args.interface_x_max is not None:
+        cfg.interface.x_max_nm = args.interface_x_max
+    if cfg.interface.x_max_nm <= cfg.interface.x_min_nm:
+        raise ValueError("--interface-x-max must be greater than --interface-x-min")
+    if args.strain_vmin is not None:
+        cfg.output.strain_vmin = args.strain_vmin
+    if args.strain_vmax is not None:
+        cfg.output.strain_vmax = args.strain_vmax
+    if cfg.output.strain_vmax <= cfg.output.strain_vmin:
+        raise ValueError("--strain-vmax must be greater than --strain-vmin")
     return cfg
 
 
@@ -139,6 +169,9 @@ def needs_reference(action: str) -> bool:
         "system_corrected",
         "save_system_corrected_png",
         "save_system_corrected_npy",
+        "self_corrected",
+        "save_self_corrected_png",
+        "save_self_corrected_npy",
         "relative_detrended",
         "save_relative_detrended_png",
         "save_relative_detrended_npy",
@@ -148,7 +181,7 @@ def needs_reference(action: str) -> bool:
     } or action.startswith("save_system") or action.startswith("save_relative")
 
 
-def run_to_action(ctx, action: str, model=None, args=None) -> None:
+def run_to_action(ctx, action: str, model=None, args=None, self_reference: SelfReference | None = None) -> None:
     if action in {"read", "save_input_png", "save_input_npy"}:
         return
     if action in {"fft", "save_fft_png", "save_fft_npy"}:
@@ -157,12 +190,25 @@ def run_to_action(ctx, action: str, model=None, args=None) -> None:
     if action in {"mask", "save_mask_png", "save_mask_npy"}:
         run_masks(ctx)
         return
-    run_raw_phase(ctx)
+    if "raw_phase" not in ctx.data:
+        run_raw_phase(ctx)
     if action in {"raw_phase", "save_raw_phase_png", "save_raw_phase_npy"}:
         return
-    if model is not None:
+    if model is not None and "system_corrected" not in ctx.data:
         run_system_correction(ctx, model)
     if action in {"system_corrected", "save_system_corrected_png", "save_system_corrected_npy"}:
+        return
+    self_requested = action in {"self_corrected", "save_self_corrected_png", "save_self_corrected_npy"}
+    should_run_self = self_requested or (
+        action == "full" and ctx.config.self_correction.enabled_by_default and not args.skip_self_correction
+    ) or args.strain_source == "self_corrected"
+    if should_run_self:
+        if self_reference is None:
+            raise ValueError("self correction requires the middle image reference")
+        run_self_correction(ctx, self_reference)
+        if self_requested or args.strain_source == "self_corrected":
+            run_displacement_strain(ctx, source="self_corrected")
+    if self_requested:
         return
     relative_requested = action in {"relative_detrended", "save_relative_detrended_png", "save_relative_detrended_npy"}
     should_run_relative = relative_requested or args.with_relative_detrend or args.strain_source == "relative_detrended"
@@ -177,23 +223,50 @@ def run_to_action(ctx, action: str, model=None, args=None) -> None:
         run_displacement_strain(ctx, source=args.strain_source)
 
 
+def clean_generated_npy(output_root: str | Path, sample_id: str, *, include_reference: bool = False) -> int:
+    root = Path(output_root).resolve()
+    targets = [(root / sample_id).resolve()]
+    if include_reference:
+        targets.append((root / "reference").resolve())
+    count = 0
+    for target in targets:
+        if not target.exists():
+            continue
+        if target != root and root not in target.parents:
+            raise RuntimeError(f"refuse to clean NPY outside output root: {target}")
+        for path in target.rglob("*.npy"):
+            path.unlink()
+            count += 1
+    return count
+
+
 def main() -> int:
     args = build_parser().parse_args()
-    if args.action == "merge":
+    if args.action in {"merge", "merge_displacement"}:
         sample_id = Path(args.sample).name if Path(args.sample).exists() else args.sample
         save_png, save_npy = action_formats(args.action, args.export)
-        result = merge_sample_results(
-            args.output_root,
-            sample_id,
+        common = dict(
             save_png=save_png,
             save_npy=save_npy,
             png_max_pixels=args.png_max_pixels,
             fill_missing=args.merge_fill,
+            alignment_mode=args.merge_alignment,
+            strain_vmin=args.strain_vmin if args.strain_vmin is not None else -0.015,
+            strain_vmax=args.strain_vmax if args.strain_vmax is not None else 0.015,
         )
+        if args.action == "merge_displacement":
+            result = merge_displacement_then_strain(args.output_root, sample_id, source=args.merge_displacement_source, **common)
+        else:
+            result = merge_sample_results(args.output_root, sample_id, **common)
         print(f"Merged {len(result.ordered_images)} image(s): {' -> '.join(result.ordered_images)}")
         print(f"  OK: {result.folder} ({len(result.written)} file(s))")
         for warning in result.warnings:
             print(f"  WARNING: {warning}")
+        return 0
+    if args.action == "clean_npy":
+        sample_id = Path(args.sample).name if Path(args.sample).exists() else args.sample
+        count = clean_generated_npy(args.output_root, sample_id, include_reference=args.include_reference_npy)
+        print(f"Deleted {count} generated NPY file(s).")
         return 0
     sample_id, sample_folder = resolve_sample_folder(args.sample, args.data_root)
     cfg = configure(args, sample_id)
@@ -221,12 +294,38 @@ def main() -> int:
         print(f"Reference average: {len(ref_result.reference_paths)} file(s), output={ref_result.output_folder}")
 
     prefixes = ACTION_PREFIXES[args.action]
+    self_reference = None
+    prepared_middle = None
+    self_needed = args.action in {"self_corrected", "save_self_corrected_png", "save_self_corrected_npy"} or (
+        args.action == "full" and cfg.self_correction.enabled_by_default and not args.skip_self_correction
+    ) or args.strain_source == "self_corrected"
+    if self_needed:
+        middle_path = files[len(files) // 2]
+        print(f"Preparing group-middle self reference: {middle_path.name} ...", flush=True)
+        prepared_middle = load_context(middle_path, cfg)
+        run_raw_phase(prepared_middle)
+        if cfg.self_correction.phase_source == "system_corrected":
+            if model is None:
+                raise ValueError("system-corrected self reference requires the shared system model")
+            run_system_correction(prepared_middle, model)
+            phase_data = prepared_middle.data["system_corrected"]
+            phi1 = phase_data["phi1_system_corrected"]
+            phi2 = phase_data["phi2_system_corrected"]
+        else:
+            phase_data = prepared_middle.data["raw_phase"]
+            phi1 = phase_data["phi1_unwrapped"]
+            phi2 = phase_data["phi2_unwrapped"]
+        self_reference = SelfReference(
+            phi1=np.asarray(phi1), phi2=np.asarray(phi2), valid=np.asarray(prepared_middle.data["raw_phase"]["valid_combined"], dtype=bool),
+            dx_nm=prepared_middle.meta.dx_nm, dy_nm=prepared_middle.meta.dy_nm, source_image=middle_path.name,
+            phase_source=cfg.self_correction.phase_source,
+        )
     failures = 0
     for path in files:
         try:
             print(f"Processing {path.name} [{args.action}] ...", flush=True)
-            ctx = load_context(path, cfg)
-            run_to_action(ctx, args.action, model=model, args=args)
+            ctx = prepared_middle if prepared_middle is not None and path == files[len(files) // 2] else load_context(path, cfg)
+            run_to_action(ctx, args.action, model=model, args=args, self_reference=self_reference)
             out_folder = flat_image_folder(args.output_root, sample_id, path)
             written = export_flat_context(
                 ctx,

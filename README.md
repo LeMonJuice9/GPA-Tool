@@ -1,5 +1,33 @@
 # DM3 GPA 相位、位移、应变处理工具
 
+## Git 版本管理
+
+本项目远程仓库为 `https://github.com/LeMonJuice9/GPA.git`。首次使用可检查本项目的 Git 身份和远程地址：
+
+```bash
+git config user.name "LeMonJuice9"
+git config user.email "yxZhang1113@163.com"
+git remote -v
+```
+
+每次迭代完成后使用以下流程记录并上传。提交说明应准确描述本次修改；认证使用 Git Credential Manager 或 GitHub personal access token，不要把密码/token 写入 README、脚本或配置文件。
+
+```bash
+git status
+git add .
+git commit -m "描述本次修改"
+git log --oneline
+git push origin main
+```
+
+开始新一轮修改前，工作区无未提交改动时可同步云端：
+
+```bash
+git pull --ff-only origin main
+```
+
+原始 DM3、`results/`、虚拟环境和缓存已由 `.gitignore` 排除，不会上传到 GitHub。
+
 ## 1. 工具介绍
 
 本项目用于 HRTEM 原子像 DM3 文件的 GPA 处理，支持一组样品的批量处理和结果拼接。当前正式入口是：
@@ -199,6 +227,13 @@ python gpa_group.py full Sample01 ^
 --search-radius <float>          峰位搜索半径, 1/nm
 --reference-order 1|2|3          reference system model 多项式阶数
 --with-relative-detrend          full 时额外执行 relative detrend
+--skip-self-correction           full 时关闭默认的组内中间图 self correction
+--self-phase-source system_corrected|raw
+                                 self correction 使用的相位来源，默认 system_corrected
+--interface-x-min <float>        分界线拟合 x 下限，默认 20 nm
+--interface-x-max <float>        分界线拟合 x 上限，默认 40 nm
+--strain-vmin <float>            应变 PNG colorbar 下限，默认 -0.015
+--strain-vmax <float>            应变 PNG colorbar 上限，默认 0.015
 --skip-displacement-strain       跳过位移/应变
 --png-max-pixels <int>           PNG 预览最大像素
 ```
@@ -213,6 +248,7 @@ python gpa_group.py save_fft_png Sample01 --data-root data/raw --output-root res
 python gpa_group.py save_mask_png Sample01 --data-root data/raw --output-root results --mask-fwhm 2.0
 python gpa_group.py save_raw_phase_png Sample01 --data-root data/raw --output-root results
 python gpa_group.py save_system_corrected_png Sample01 --data-root data/raw --reference-dir data/reference --output-root results
+python gpa_group.py save_self_corrected_png Sample01 --data-root data/raw --reference-dir data/reference --output-root results
 python gpa_group.py save_displacement_strain_png Sample01 --data-root data/raw --reference-dir data/reference --output-root results
 ```
 
@@ -226,6 +262,12 @@ relative detrend 只有明确执行时才生成：
 
 ```bash
 python gpa_group.py save_relative_detrended_png Sample01 --data-root data/raw --reference-dir data/reference --output-root results
+```
+
+`full` 默认从组内按文件名排序后的中间一张图建立一次 self reference，并处理整组；结果写入每张图的 `self_corrected/`。单独保存 NPY 时使用 `save_self_corrected_npy`。如需使用 raw phase 作为组内参考：
+
+```bash
+python gpa_group.py save_self_corrected_png Sample01 --data-root data/raw --reference-dir data/reference --output-root results --self-phase-source raw
 ```
 
 ### 4.5 拼接一组样品结果
@@ -269,7 +311,7 @@ python gpa_group.py merge Sample01 --output-root results --export both
 - `<name>.png`：拼接后的 mapping，不包含 colorbar。
 - `<name>_colorbar.png`：单独的横向 colorbar。
 
-像素高度不一致时默认底部对齐，缺失顶部区域使用最近邻填充：
+默认先读取各图 `raw/interface.json`，把非晶/晶体分界线对齐到整组分界线 y 值的平均值，再拼接。`--merge-fill` 控制对齐后画布空白区域：
 
 ```bash
 python gpa_group.py merge Sample01 --output-root results --merge-fill nearest
@@ -281,6 +323,29 @@ python gpa_group.py merge Sample01 --output-root results --merge-fill nearest
 python gpa_group.py merge Sample01 --output-root results --merge-fill nan
 ```
 
+如需复现旧版底部对齐，可显式指定：
+
+```bash
+python gpa_group.py merge Sample01 --output-root results --merge-alignment bottom
+```
+
+可选的“先拼位移、再计算整体应变”模块默认不执行。它必须读取数值 NPY，默认使用 `self_corrected` 位移：
+
+```bash
+python gpa_group.py merge_displacement Sample01 --output-root results --export png
+python gpa_group.py merge_displacement Sample01 --output-root results --export both --merge-displacement-source system_corrected
+```
+
+拼接和单图应变 PNG 默认统一使用 `[-0.015, 0.015]`，可通过 `--strain-vmin`、`--strain-vmax` 调整，颜色方案保持 `coolwarm`。
+
+全部导出和拼接完成后，可一键清理指定样品内计算生成的 NPY（PNG、JSON 和共享 reference 缓存保留）：
+
+```bash
+python gpa_group.py clean_npy Sample01 --output-root results
+```
+
+如需同时删除 `results/reference/` 中仅用于显式导出的 NPY 副本，可加 `--include-reference-npy`；共享 `reference_cache.npz` 不会被删除，后续仍可直接复用。
+
 ## 5. 文件输出结构
 
 ```text
@@ -289,7 +354,9 @@ results/
 │  ├─ reference_phi1_avg.png
 │  ├─ reference_phi2_avg.png
 │  ├─ reference_valid_avg.png
-│  └─ reference_config_used.yaml
+│  ├─ reference_config_used.yaml
+│  ├─ reference_cache.npz              # 平均相位、valid 与拟合模型的共享缓存
+│  └─ reference_manifest.json          # 输入/参数哈希及共享缓存信息
 └─ Sample01/
    ├─ Camera Ceta 630 kx 0000/
    │  ├─ metadata.json
@@ -298,9 +365,10 @@ results/
    │  ├─ raw/
    │  ├─ system_corrected/
    │  ├─ system_background/
+   │  ├─ self_corrected/               # 组内中间图参考矫正结果
    │  └─ relative_detrended/        # 仅明确执行 relative 时存在
    ├─ Camera Ceta 630 kx 0001/
-   └─ Merge/
+   ├─ Merge/
       ├─ merge_input_image.png
       ├─ merge_input_image_colorbar.png
       ├─ merge_raw_epsilon_xx.png
@@ -313,6 +381,7 @@ results/
       ├─ merge_x_nm.npy
       ├─ merge_y_nm.npy
       └─ merge_metadata.json
+   └─ MergeDisplacement/               # 可选：拼位移后计算整体应变
 ```
 
 每张图的类别文件夹：
@@ -321,6 +390,7 @@ results/
 - `raw/`：raw phase、raw displacement、raw strain。
 - `system_corrected/`：system-corrected phase、displacement、strain。
 - `system_background/`：被扣除的系统背景 phase、displacement、strain，用于 QC。
+- `self_corrected/`：组内中间图作为一次性 reference 后的 phase、displacement、strain。
 - `relative_detrended/`：可选 relative 结果。
 
 PNG 和 NPY 不再分开建目录；选择 `--export both` 时同名 PNG/NPY 放在同一类别文件夹中。
@@ -346,12 +416,14 @@ PNG 和 NPY 不再分开建目录；选择 `--export both` 时同名 PNG/NPY 放
 
 `full` 默认不执行 relative detrend。需要时使用 `--with-relative-detrend` 或单独执行 relative 命令。
 
+补充规则：raw unwrapped phase、后续位移和应变保留完整有限数值，不再用 `valid_combined` 写成 NaN；`valid_combined` 仅用于质量评价、relative ROI 和在默认 `20 nm < x < 40 nm` 范围内拟合水平非晶/晶体分界线。reference 平均相位和 system model 只在 `results/reference/` 计算、存储一次，输入及参数未变化时直接命中缓存。所有单图 raw/system 结果完成所需计算后，`full` 默认调用组内中间图相位生成 `self_corrected`。
+
 `merge` 流程：
 
 1. 读取每个视野结果文件夹。
 2. 按文件名末尾数字排序。
 3. 读取 input image 和 strain NPY。
-4. 按底部对齐横向拼接。
+4. 按拟合的非晶/晶体分界线对齐到全组平均 y 值后横向拼接。
 5. 根据 metadata 中的 `dx_nm/dy_nm` 换算物理坐标。
 6. 输出 mapping PNG 和单独 colorbar PNG。
 
