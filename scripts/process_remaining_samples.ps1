@@ -1,69 +1,91 @@
-param(
-    [string]$DataRoot = "data/raw",
-    [string]$ReferenceDir = "data/reference",
-    [string]$OutputRoot = "results",
-    [string[]]$SkipSamples = @("5-20251219-etch-1100nm")
-)
+# =============================================================================
+# 用户配置区：修改下面的变量即可选择处理范围和可选项。
+#
+# 处理范围：
+#   $ProcessScope = "all"     处理 data/raw 下全部样品（默认）
+#   $ProcessScope = "single"  只处理 $SingleSample 指定的样品
+#
+# 可选功能：改为 $true 即启用；$false 使用当前 GPA 默认行为。
+# 默认不做 relative detrend、self correction、valid-mask phase、位移优先拼接、
+# 非晶 PNG 裁除或接缝裁边；默认会做常规应变拼接并在最后删除样品 NPY。
+#
+# 运行方法（在项目根目录打开 PowerShell）：
+#   .\scripts\process_remaining_samples.ps1
+# 如果执行策略阻止脚本，可仅对本次进程放行：
+#   Set-ExecutionPolicy -Scope Process Bypass
+#   .\scripts\process_remaining_samples.ps1
+# =============================================================================
+$ProcessScope = "all" # "all" 或 "single"
+$SingleSample = "5-20251219-etch-1100nm"
+$SkipSamples = @() # 仅 all 模式使用，例如 @("Sample01", "Sample02")
 
+$WithRelativeDetrend = $false
+$WithSelfCorrection = $false
+$MaskUnwrappedPhase = $false
+$ValidMaskThreshold = 0.15
+$StrainVmin = -0.015
+$StrainVmax = 0.015
+
+$RunDirectStrainMerge = $true
+$RunDisplacementMerge = $false
+$DisplacementMergeSource = "system_corrected"
+$MergeRemoveAmorphous = $false
+$MergeTrimSeams = $false
+$MergeSeamTrimNm = 3.0
+
+$CleanNpy = $true
+$IncludeReferenceNpyInCleanup = $false
+
+$DataRoot = "data/raw"
+$ReferenceDir = "data/reference"
+$OutputRoot = "results"
+
+# =============================================================================
+# 以下是执行逻辑，通常不需要修改。
+# =============================================================================
 $ErrorActionPreference = "Stop"
-$workspace = (Resolve-Path ".").Path
-$resultsRoot = Join-Path $workspace $OutputRoot
-$samples = Get-ChildItem -LiteralPath $DataRoot -Directory |
-    Where-Object { $SkipSamples -notcontains $_.Name } |
-    Sort-Object Name
-
-if (-not $samples) {
-    Write-Host "No remaining samples found under $DataRoot"
-    exit 0
+$Workspace = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$Python = Join-Path $Workspace ".venv\Scripts\python.exe"
+if (-not (Test-Path -LiteralPath $Python)) {
+    $Python = "python"
 }
+$Script = Join-Path $PSScriptRoot "process_remaining_samples.py"
+$Arguments = @($Script, "--data-root", $DataRoot, "--reference-dir", $ReferenceDir, "--output-root", $OutputRoot)
 
-$failures = @()
-foreach ($sample in $samples) {
-    $name = $sample.Name
-    Write-Host ""
-    Write-Host "===== Processing sample: $name ====="
-    try {
-        & python gpa_group.py full $name --data-root $DataRoot --reference-dir $ReferenceDir --output-root $OutputRoot --export both
-        if ($LASTEXITCODE -ne 0) {
-            throw "full failed with exit code $LASTEXITCODE"
-        }
-
-        & python gpa_group.py merge $name --output-root $OutputRoot --merge-fill nan
-        if ($LASTEXITCODE -ne 0) {
-            throw "merge failed with exit code $LASTEXITCODE"
-        }
-
-        $sampleResult = Join-Path $resultsRoot $name
-        $resolvedSampleResult = (Resolve-Path -LiteralPath $sampleResult).Path
-        $resolvedResultsRoot = (Resolve-Path -LiteralPath $resultsRoot).Path
-        if (-not $resolvedSampleResult.StartsWith($resolvedResultsRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
-            throw "refuse to delete NPY outside results root: $resolvedSampleResult"
-        }
-
-        $npyFiles = Get-ChildItem -LiteralPath $resolvedSampleResult -Recurse -File -Filter "*.npy"
-        $count = 0
-        foreach ($file in $npyFiles) {
-            Remove-Item -LiteralPath $file.FullName -Force
-            $count += 1
-        }
-        Write-Host "Deleted $count NPY file(s) under $resolvedSampleResult"
-    }
-    catch {
-        $message = $_.Exception.Message
-        $failures += "${name}: ${message}"
-        Write-Host "FAILED sample ${name}: ${message}"
-        continue
-    }
+if ($ProcessScope -eq "all") {
+    $Arguments += "--all-samples"
 }
-
-Write-Host ""
-Write-Host "===== Batch finished ====="
-if ($failures.Count -gt 0) {
-    Write-Host "Failures:"
-    foreach ($failure in $failures) {
-        Write-Host "  $failure"
-    }
-    exit 1
+elseif ($ProcessScope -eq "single") {
+    $Arguments += @("--sample", $SingleSample)
 }
+else {
+    throw '$ProcessScope must be "all" or "single"'
+}
+foreach ($SampleName in $SkipSamples) {
+    $Arguments += @("--skip", $SampleName)
+}
+if ($WithRelativeDetrend) { $Arguments += "--with-relative-detrend" }
+if ($WithSelfCorrection) { $Arguments += "--with-self-correction" }
+if ($MaskUnwrappedPhase) {
+    $Arguments += @("--mask-unwrapped-phase", "--valid-mask-threshold", [string]$ValidMaskThreshold)
+}
+if ($RunDisplacementMerge) {
+    $Arguments += @("--with-displacement-merge", "--merge-displacement-source", $DisplacementMergeSource)
+}
+if (-not $RunDirectStrainMerge) { $Arguments += "--skip-direct-merge" }
+if ($MergeRemoveAmorphous) { $Arguments += "--merge-remove-amorphous" }
+if ($MergeTrimSeams) {
+    $Arguments += @("--merge-trim-seams", "--merge-seam-trim-nm", [string]$MergeSeamTrimNm)
+}
+$Arguments += @("--strain-vmin", [string]$StrainVmin, "--strain-vmax", [string]$StrainVmax)
+if (-not $CleanNpy) { $Arguments += "--keep-npy" }
+if ($IncludeReferenceNpyInCleanup) { $Arguments += "--include-reference-npy" }
 
-Write-Host "All remaining samples completed."
+Push-Location $Workspace
+try {
+    & $Python @Arguments
+    exit $LASTEXITCODE
+}
+finally {
+    Pop-Location
+}
