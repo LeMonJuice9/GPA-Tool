@@ -42,7 +42,7 @@ per_image_detrend:
   robust_loss: "huber"
 output:
   root: "./results"
-  save_hdf5: true
+  save_hdf5: false
   save_npy: true
   save_float_tiff: true
   save_png_preview: true

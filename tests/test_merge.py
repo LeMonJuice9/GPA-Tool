@@ -1,8 +1,10 @@
 import json
 
+import h5py
 import numpy as np
 
 from gpa_phase_tool.merge import merge_displacement_then_strain, merge_sample_results
+from gpa_phase_tool.storage import write_h5_values
 
 
 def _write_view(folder, *, height, width, value, dx=0.2, dy=0.3):
@@ -13,15 +15,25 @@ def _write_view(folder, *, height, width, value, dx=0.2, dy=0.3):
     image = np.full((height, width), value, dtype=np.float32)
     raw = np.full((height, width), value + 1.0, dtype=np.float32)
     system = np.full((height, width), value + 2.0, dtype=np.float32)
-    np.save(folder / "input_fft" / "input_image.npy", image)
+    write_h5_values(folder / "input_fft" / "data.h5", {"input_image": image})
     for name in ("epsilon_xx", "epsilon_yy", "epsilon_xy"):
-        np.save(folder / "raw" / f"strain_raw_{name}.npy", raw)
-        np.save(folder / "system_corrected" / f"strain_system_corrected_{name}.npy", system)
-        np.save(folder / "self_corrected" / f"strain_self_corrected_{name}.npy", system)
-    np.save(folder / "self_corrected" / "strain_self_corrected_ux_nm.npy", np.tile(np.arange(width, dtype=np.float32), (height, 1)))
-    np.save(folder / "self_corrected" / "strain_self_corrected_uy_nm.npy", np.zeros((height, width), dtype=np.float32))
-    np.save(folder / "system_corrected" / "strain_system_corrected_ux_nm.npy", np.tile(np.arange(width, dtype=np.float32), (height, 1)))
-    np.save(folder / "system_corrected" / "strain_system_corrected_uy_nm.npy", np.zeros((height, width), dtype=np.float32))
+        write_h5_values(folder / "raw" / "data.h5", {f"strain_raw_{name}": raw})
+        write_h5_values(folder / "system_corrected" / "data.h5", {f"strain_system_corrected_{name}": system})
+        write_h5_values(folder / "self_corrected" / "data.h5", {f"strain_self_corrected_{name}": system})
+    write_h5_values(
+        folder / "self_corrected" / "data.h5",
+        {
+            "strain_self_corrected_ux_nm": np.tile(np.arange(width, dtype=np.float32), (height, 1)),
+            "strain_self_corrected_uy_nm": np.zeros((height, width), dtype=np.float32),
+        },
+    )
+    write_h5_values(
+        folder / "system_corrected" / "data.h5",
+        {
+            "strain_system_corrected_ux_nm": np.tile(np.arange(width, dtype=np.float32), (height, 1)),
+            "strain_system_corrected_uy_nm": np.zeros((height, width), dtype=np.float32),
+        },
+    )
     with open(folder / "raw" / "interface.json", "w", encoding="utf-8") as handle:
         json.dump({"y_nm": float((height - 2) * dy), "row_px": 1}, handle)
     with open(folder / "metadata.json", "w", encoding="utf-8") as handle:
@@ -35,15 +47,16 @@ def test_merge_bottom_aligns_and_orders_test_views(tmp_path):
 
     result = merge_sample_results(tmp_path / "results", "test", save_png=False, save_npy=True, fill_missing="nan", alignment_mode="bottom")
 
-    merged = np.load(sample / "Merge" / "merge_raw_epsilon_xx.npy")
+    with h5py.File(sample / "Merge" / "merged_strain.h5", "r") as handle:
+        merged = handle["merge_raw_epsilon_xx"][...]
     assert result.ordered_images == ["EtchCenter", "EtchEdge"]
     assert merged.shape == (3, 5)
     assert np.allclose(merged[-2:, :3], 11.0)
     assert np.allclose(merged[:, 3:], 21.0)
     assert np.isnan(merged[0, :3]).all()
-    assert (sample / "Merge" / "merge_system_corrected_epsilon_xy.npy").exists()
-    assert (sample / "Merge" / "merge_x_nm.npy").exists()
-    assert (sample / "Merge" / "merge_y_nm.npy").exists()
+    with h5py.File(sample / "Merge" / "merged_strain.h5", "r") as handle:
+        assert "merge_system_corrected_epsilon_xy" in handle
+        assert "merge_input_image" not in handle
 
 
 def test_merge_png_writes_mapping_and_separate_colorbar(tmp_path):
@@ -56,7 +69,7 @@ def test_merge_png_writes_mapping_and_separate_colorbar(tmp_path):
     assert result.ordered_images == ["Camera Ceta 630 kx 0000", "Camera Ceta 630 kx 0001"]
     assert (sample / "Merge" / "merge_raw_epsilon_xx.png").exists()
     assert (sample / "Merge" / "merge_raw_epsilon_xx_colorbar.png").exists()
-    assert not (sample / "Merge" / "merge_raw_epsilon_xx.npy").exists()
+    assert not (sample / "Merge" / "merged_strain.h5").exists()
 
 
 def test_merge_interface_alignment_and_displacement_first(tmp_path):
@@ -70,8 +83,9 @@ def test_merge_interface_alignment_and_displacement_first(tmp_path):
     assert metadata["alignment"]["target_interface_y_nm"] == 4.0
 
     displacement = merge_displacement_then_strain(tmp_path / "results", "test", save_png=False, save_npy=True, fill_missing="nan")
-    assert (displacement.folder / "merged_epsilon_xx.npy").exists()
-    assert np.load(displacement.folder / "merged_epsilon_xx.npy").shape[1] == 8
+    with h5py.File(displacement.folder / "merged_strain.h5", "r") as handle:
+        assert handle["merged_epsilon_xx"].shape[1] == 8
+        assert "merged_ux_nm" not in handle
     assert displacement.folder.name == "system_corrected"
 
 
@@ -88,7 +102,8 @@ def test_merge_can_trim_seams_and_hide_amorphous_png(tmp_path):
         seam_trim_nm=0.2,
         remove_amorphous_png=True,
     )
-    merged = np.load(result.folder / "merge_raw_epsilon_xx.npy")
+    with h5py.File(result.folder / "merged_strain.h5", "r") as handle:
+        merged = handle["merge_raw_epsilon_xx"][...]
     metadata = json.loads((result.folder / "merge_metadata.json").read_text(encoding="utf-8"))
     assert merged.shape[1] == 6
     assert metadata["remove_amorphous_png"] is True

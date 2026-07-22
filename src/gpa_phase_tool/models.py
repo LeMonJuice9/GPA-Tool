@@ -211,7 +211,7 @@ class DetrendConfig(BaseModel):
 class OutputConfig(BaseModel):
     root: str = "./results"
     layout: Literal["nested", "flat"] = "nested"
-    save_hdf5: bool = True
+    save_hdf5: bool = False
     save_npy: bool = True
     save_float_tiff: bool = True
     save_png_preview: bool = True

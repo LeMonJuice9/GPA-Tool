@@ -8,7 +8,7 @@ import numpy as np
 
 from .calibration import SystemModel, apply_system_correction
 from .detrend import DetrendResult, joint_displacement_detrend
-from .export import append_log, ensure_result_tree, save_config, save_h5, save_metadata, save_npy_tree, save_png_previews, save_stage_state
+from .export import append_log, ensure_result_tree, save_config, save_h5, save_h5_tree, save_metadata, save_png_previews, save_stage_state
 from .fft_tools import compute_fft_bundle
 from .gvector import expected_gvectors, resolve_gvectors
 from .interface import fit_horizontal_interface
@@ -441,7 +441,7 @@ def export_results(ctx: ProcessingContext) -> None:
         if ctx.config.output.save_hdf5:
             save_h5(ctx.folder, groups)
         if ctx.config.output.save_npy:
-            save_npy_tree(ctx.folder, groups)
+            save_h5_tree(ctx.folder, groups)
         if ctx.config.output.save_png_preview:
             extent = (0.0, ctx.meta.fov_x_nm, 0.0, ctx.meta.fov_y_nm)
             reciprocal_extent = None

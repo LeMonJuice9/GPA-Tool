@@ -1,4 +1,5 @@
 import numpy as np
+import h5py
 
 from gpa_phase_tool.coordinates import real_space_mesh
 from gpa_phase_tool.flat_export import export_flat_context
@@ -75,12 +76,12 @@ def test_group_export_sorts_arrays_into_requested_folders(tmp_path):
     export_flat_context(ctx, tmp_path / "Sample001" / "image_001", save_png=False, save_npy=True, png_max_pixels=100_000)
 
     folder = tmp_path / "Sample001" / "image_001"
-    assert (folder / "input_fft" / "input_image.npy").exists()
-    assert (folder / "input_fft" / "fft_log_power.npy").exists()
-    assert (folder / "raw" / "raw_g1_unwrapped.npy").exists()
-    assert (folder / "raw" / "strain_raw_ux_nm.npy").exists()
-    assert (folder / "system_corrected" / "system_phi1_corrected.npy").exists()
-    assert (folder / "system_corrected" / "strain_system_corrected_epsilon_xx.npy").exists()
-    assert (folder / "system_background" / "system_phi1_system.npy").exists()
-    assert (folder / "system_background" / "strain_system_background_ux_nm.npy").exists()
+    with h5py.File(folder / "input_fft" / "data.h5", "r") as handle:
+        assert {"input_image", "fft_log_power"} <= set(handle)
+    with h5py.File(folder / "raw" / "data.h5", "r") as handle:
+        assert {"raw_g1_unwrapped", "strain_raw_ux_nm"} <= set(handle)
+    with h5py.File(folder / "system_corrected" / "data.h5", "r") as handle:
+        assert {"system_phi1_corrected", "strain_system_corrected_epsilon_xx"} <= set(handle)
+    with h5py.File(folder / "system_background" / "data.h5", "r") as handle:
+        assert {"system_phi1_system", "strain_system_background_ux_nm"} <= set(handle)
     assert not (folder / "relative_detrended").exists()

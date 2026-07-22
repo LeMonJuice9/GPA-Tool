@@ -14,6 +14,7 @@ import matplotlib.pyplot as plt
 from .export import save_heatmap_png, write_json
 from .models import GPAConfig
 from .pipeline import ProcessingContext
+from .storage import H5_FILENAME, write_h5_values
 
 
 def flat_sample_folder(output_root: str | Path, sample_id: str) -> Path:
@@ -48,12 +49,11 @@ def _category_for_name(name: str) -> str:
     return "qc"
 
 
-def _save_npy(folder: Path, name: str, value: Any, written: list[str]) -> None:
-    if value is None or isinstance(value, (str, int, float, bool, list, dict)):
-        return
-    path = folder / f"{name}.npy"
-    np.save(path, np.asarray(value))
-    written.append(str(path))
+def _save_category_h5(folder: Path, name: str, value: Any, written: list[str]) -> None:
+    path = folder / H5_FILENAME
+    datasets = write_h5_values(path, {name: value})
+    if datasets and str(path) not in written:
+        written.append(str(path))
 
 
 def _save_png(
@@ -215,7 +215,7 @@ def export_flat_context(
             vmin = ctx.config.output.strain_vmin
             vmax = ctx.config.output.strain_vmax
         if save_npy:
-            _save_npy(target, name, value, written)
+            _save_category_h5(target, name, value, written)
         if save_png:
             _save_png(target, name, value, title, cmap, png_max_pixels, written, vmin=vmin, vmax=vmax, percentile=percentile, extent=extent, xlabel=xlabel, ylabel=ylabel)
             if name == "raw_valid_combined" and "interface" in ctx.data.get("raw_phase", {}):
@@ -285,8 +285,8 @@ def export_reference_average(
         "reference_valid_avg": (valid, "reference average valid mask", "gray", 0.0, 1.0, (0.0, 100.0)),
     }
     for name, (value, title, cmap, vmin, vmax, percentile) in payload.items():
-        if save_npy:
-            _save_npy(out, name, value, written)
+        # The shared reference_cache.npz is the single canonical numerical copy.
+        # Avoid duplicating the same large reference arrays in an export data.h5.
         if save_png:
             _save_png(
                 out,

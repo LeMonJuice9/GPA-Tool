@@ -15,6 +15,7 @@ import matplotlib.pyplot as plt
 
 from .io_dm import sha256_file
 from .models import GPAConfig, ImageMetadata, StageName, StageState
+from .storage import H5_FILENAME, write_h5_values
 
 
 def result_folder(root: str | Path, source_path: str | Path) -> Path:
@@ -73,16 +74,14 @@ def save_h5(folder: Path, groups: dict[str, dict[str, Any]]) -> None:
                         group.create_dataset(key, data=arr, compression="gzip")
 
 
-def save_npy_tree(folder: Path, groups: dict[str, dict[str, Any]]) -> list[str]:
+def save_h5_tree(folder: Path, groups: dict[str, dict[str, Any]]) -> list[str]:
     written: list[str] = []
     for group_name, values in groups.items():
         group_folder = folder / group_name
         group_folder.mkdir(exist_ok=True)
-        for key, value in values.items():
-            if value is None or isinstance(value, (str, int, float, bool, list, dict)):
-                continue
-            path = group_folder / f"{key}.npy"
-            np.save(path, np.asarray(value))
+        path = group_folder / H5_FILENAME
+        datasets = write_h5_values(path, values, mode="w")
+        if datasets:
             written.append(str(path))
     return written
 

@@ -182,13 +182,13 @@ data/reference/
 python gpa_group.py full Sample01 --data-root data/raw --reference-dir data/reference --output-root results --export png
 ```
 
-导出 NPY：
+导出数值数据（兼容选项名 `npy`，实际格式为压缩 HDF5）：
 
 ```bash
 python gpa_group.py full Sample01 --data-root data/raw --reference-dir data/reference --output-root results --export npy
 ```
 
-PNG 和 NPY 都导出，后续 merge 推荐使用：
+PNG 和压缩 HDF5 都导出，后续 merge 推荐使用：
 
 ```bash
 python gpa_group.py full Sample01 --data-root data/raw --reference-dir data/reference --output-root results --export both
@@ -215,7 +215,7 @@ python gpa_group.py full Sample01 ^
 常用可选项：
 
 ```text
---export png|npy|both|none       默认 png
+--export png|npy|both|none       默认 png；兼容名 npy 现表示压缩 HDF5
 --a <float>                      |g1|, 1/nm
 --b <float>                      |g2|, 1/nm
 --gamma <float>                  g1 到 g2 的夹角, deg
@@ -255,7 +255,7 @@ python gpa_group.py save_self_corrected_png Sample01 --data-root data/raw --refe
 python gpa_group.py save_displacement_strain_png Sample01 --data-root data/raw --reference-dir data/reference --output-root results
 ```
 
-保存 NPY 时把 `_png` 改成 `_npy`：
+保存数值数据时把 `_png` 改成 `_npy`。为兼容既有命令，动作名保持不变，但实际写入各类别目录的压缩 `data.h5`：
 
 ```bash
 python gpa_group.py save_displacement_strain_npy Sample01 --data-root data/raw --reference-dir data/reference --output-root results
@@ -267,7 +267,7 @@ relative detrend 只有明确执行时才生成：
 python gpa_group.py save_relative_detrended_png Sample01 --data-root data/raw --reference-dir data/reference --output-root results
 ```
 
-`full` 默认不执行 self correction。需要时加 `--with-self-correction`，程序从组内按文件名排序后的中间一张图建立一次 self reference，并把结果写入每张图的 `self_corrected/`。单独保存 NPY 时使用 `save_self_corrected_npy`。如需使用 raw phase 作为组内参考：
+`full` 默认不执行 self correction。需要时加 `--with-self-correction`，程序从组内按文件名排序后的中间一张图建立一次 self reference，并把结果写入每张图的 `self_corrected/`。单独保存数值数据时仍使用兼容命令 `save_self_corrected_npy`。如需使用 raw phase 作为组内参考：
 
 ```bash
 python gpa_group.py full Sample01 --data-root data/raw --reference-dir data/reference --output-root results --with-self-correction --self-phase-source raw
@@ -283,7 +283,7 @@ python gpa_group.py full Sample01 --data-root data/raw --reference-dir data/refe
 
 ### 4.5 拼接一组样品结果
 
-strain 拼接需要 NPY 数组，推荐先运行：
+strain 拼接需要数值数组，推荐先运行。每个类别的数组会集中存入一个 gzip 压缩的 `data.h5`，拼接时按数据集名称直接读取，不需要解压整个文件：
 
 ```bash
 python gpa_group.py full Sample01 --data-root data/raw --reference-dir data/reference --output-root results --export both
@@ -295,10 +295,16 @@ python gpa_group.py full Sample01 --data-root data/raw --reference-dir data/refe
 python gpa_group.py merge Sample01 --output-root results --export png
 ```
 
-同时导出 PNG 和 NPY：
+同时导出 PNG 和压缩 HDF5 数值数据：
 
 ```bash
 python gpa_group.py merge Sample01 --output-root results --export both
+```
+
+只拼接应变场并保留适合后续 FEM 读取的 `Merge/merged_strain.h5`（推荐）：
+
+```bash
+python gpa_group.py merge Sample01 --output-root results --export both --merge-strain-only
 ```
 
 拼接排序：
@@ -340,14 +346,14 @@ python gpa_group.py merge Sample01 --output-root results --merge-fill nan
 python gpa_group.py merge Sample01 --output-root results --merge-alignment bottom
 ```
 
-可选的“先拼位移、再计算整体应变”模块默认不执行。它必须读取数值 NPY，默认使用 `system_corrected` 位移：
+可选的“先拼位移、再计算整体应变”模块默认不执行。它读取各类别的 `data.h5`，默认使用 `system_corrected` 位移：
 
 ```bash
 python gpa_group.py merge_displacement Sample01 --output-root results --export png
 python gpa_group.py merge_displacement Sample01 --output-root results --export both --merge-displacement-source system_corrected
 ```
 
-合并时可选择仅在 PNG 中隐藏分界线以上的非晶区；数值 NPY 保持不变：
+合并时可选择仅在 PNG 中隐藏分界线以上的非晶区；数值 HDF5 保持不变：
 
 ```bash
 python gpa_group.py merge Sample01 --output-root results --export png --merge-remove-amorphous
@@ -368,13 +374,13 @@ python gpa_group.py merge Sample01 --output-root results --export both --merge-r
 
 拼接和单图应变 PNG 默认统一使用 `[-0.015, 0.015]`，可通过 `--strain-vmin`、`--strain-vmax` 调整，颜色方案保持 `coolwarm`。
 
-全部导出和拼接完成后，可一键清理指定样品内计算生成的 NPY（PNG、JSON 和共享 reference 缓存保留）：
+全部导出和拼接完成后，可一键清理指定样品的单图 HDF5/旧版 NPY 中间数据；PNG、JSON、共享 reference 缓存以及 `Merge*/merged_strain.h5` 保留：
 
 ```bash
-python gpa_group.py clean_npy Sample01 --output-root results
+python gpa_group.py clean_intermediate Sample01 --output-root results
 ```
 
-如需同时删除 `results/reference/` 中仅用于显式导出的 NPY 副本，可加 `--include-reference-npy`；共享 `reference_cache.npz` 不会被删除，后续仍可直接复用。
+旧版 `clean_npy` 命令仍可用于只删除遗留 NPY。共享 `reference_cache.npz` 不会被清理，后续仍可直接复用。
 
 ## 5. 文件输出结构
 
@@ -392,8 +398,11 @@ results/
    │  ├─ metadata.json
    │  ├─ config_used.yaml
    │  ├─ input_fft/
+   │  │  └─ data.h5                    # 本类别全部压缩数值数据
    │  ├─ raw/
+   │  │  └─ data.h5
    │  ├─ system_corrected/
+   │  │  └─ data.h5
    │  ├─ system_background/
    │  ├─ self_corrected/               # 组内中间图参考矫正结果
    │  └─ relative_detrended/        # 仅明确执行 relative 时存在
@@ -408,8 +417,7 @@ results/
       ├─ merge_system_corrected_epsilon_xx.png
       ├─ merge_system_corrected_epsilon_yy.png
       ├─ merge_system_corrected_epsilon_xy.png
-      ├─ merge_x_nm.npy
-      ├─ merge_y_nm.npy
+      ├─ merged_strain.h5              # 仅保留拼接后的各类应变场及坐标属性
       └─ merge_metadata.json
    └─ MergeDisplacement/               # 可选：拼位移后计算整体应变
 ```
@@ -423,7 +431,18 @@ results/
 - `self_corrected/`：组内中间图作为一次性 reference 后的 phase、displacement、strain。
 - `relative_detrended/`：可选 relative 结果。
 
-PNG 和 NPY 不再分开建目录；选择 `--export both` 时同名 PNG/NPY 放在同一类别文件夹中。
+PNG 与数值数据不再分开建目录；选择 `--export both` 时，PNG 和该类别唯一的压缩 `data.h5` 放在同一文件夹。可直接按名称读取某个数组：
+
+```python
+import h5py
+
+with h5py.File("results/Sample01/Camera Ceta 630 kx 0000/raw/data.h5", "r") as f:
+    epsilon_xx = f["strain_raw_epsilon_xx"][...]
+
+with h5py.File("results/Sample01/Merge/merged_strain.h5", "r") as f:
+    merged_epsilon_xx = f["merge_raw_epsilon_xx"][...]
+    extent_nm = f.attrs["extent_nm"]
+```
 
 ## 6. 每次运行流程
 
@@ -442,7 +461,7 @@ PNG 和 NPY 不再分开建目录；选择 `--export both` 时同名 PNG/NPY 放
 11. 建立 system displacement background model。
 12. 对每张目标图计算 system-corrected phase。
 13. 默认分别由 raw、system-corrected、system background phase 计算 displacement/strain/rotation。
-14. 导出 PNG/NPY。
+14. 导出 PNG/压缩 HDF5。
 
 `full` 默认不执行 relative detrend。需要时使用 `--with-relative-detrend` 或单独执行 relative 命令。
 
@@ -452,7 +471,7 @@ PNG 和 NPY 不再分开建目录；选择 `--export both` 时同名 PNG/NPY 放
 
 1. 读取每个视野结果文件夹。
 2. 按文件名末尾数字排序。
-3. 读取 input image 和 strain NPY。
+3. 从各类别压缩 `data.h5` 按名称读取所需 strain 数据集。
 4. 按拟合的非晶/晶体分界线对齐到全组平均 y 值后横向拼接。
 5. 根据 metadata 中的 `dx_nm/dy_nm` 换算物理坐标。
 6. 输出 mapping PNG 和单独 colorbar PNG。
@@ -478,15 +497,15 @@ pytest -q
 
 代码未复制 GPL 项目源码。项目许可证见 `pyproject.toml` 中的 MIT 声明；第三方依赖遵守各自许可证。
 
-## 9. 一键删除 NPY
+## 9. 一键清理中间数值数据
 
-确认 PNG、JSON 和合并结果已检查完成后，删除指定样品产生的全部 NPY：
+确认拼接完成后，删除指定样品的单图 `data.h5`、旧版 NPY 和临时数值文件，同时保留拼接后的 `Merge*/merged_strain.h5`：
 
 ```bash
-python gpa_group.py clean_npy Sample01 --output-root results
+python gpa_group.py clean_intermediate Sample01 --output-root results
 ```
 
-如需同时删除 `results/reference/` 中显式导出的 NPY 副本（不会删除共享 `reference_cache.npz`）：
+只需清理旧版本遗留 NPY 时仍可使用兼容命令（不会删除共享 `reference_cache.npz`）：
 
 ```bash
 python gpa_group.py clean_npy Sample01 --output-root results --include-reference-npy

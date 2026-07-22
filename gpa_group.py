@@ -53,6 +53,7 @@ ACTION_PREFIXES = {
     "merge": None,
     "merge_displacement": None,
     "clean_npy": None,
+    "clean_intermediate": None,
     "full": None,
 }
 
@@ -67,7 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", default="configs/default.yaml", help="YAML config path.")
     parser.add_argument("--pattern", default="*.dm3", help="DM3 scan pattern.")
     parser.add_argument("--recursive", action="store_true", help="Recursively scan sample/reference folders.")
-    parser.add_argument("--export", choices=["png", "npy", "both", "none"], default="png", help="Export format for action/full.")
+    parser.add_argument("--export", choices=["png", "npy", "both", "none"], default="png", help="Export format. The legacy 'npy' choice now writes compressed HDF5 numerical data.")
     parser.add_argument("--png-max-pixels", type=int, default=4_000_000)
     parser.add_argument("--merge-fill", choices=["nearest", "nan"], default="nearest", help="How to fill missing top areas when views have different pixel heights.")
     parser.add_argument("--merge-alignment", choices=["interface", "bottom"], default="interface", help="Align views by the fitted amorphous/crystal interface (default), or retain legacy bottom alignment.")
@@ -75,6 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--merge-remove-amorphous", action="store_true", help="Hide the region above the aligned amorphous/crystal interface in merged PNG files only.")
     parser.add_argument("--merge-trim-seams", action="store_true", help="Trim both sides of internal seams before concatenation.")
     parser.add_argument("--merge-seam-trim-nm", type=float, default=3.0, help="Physical width removed on each seam side when --merge-trim-seams is used.")
+    parser.add_argument("--merge-strain-only", action="store_true", help="Merge only strain fields; skip the merged input image.")
     parser.add_argument("--reference-order", type=int, default=3, choices=[1, 2, 3])
     parser.add_argument("--strain-source", choices=["auto", "raw", "system_corrected", "self_corrected", "relative_detrended", "decomposed"], default="decomposed")
     parser.add_argument("--with-relative-detrend", action="store_true", help="Run relative detrend during full/displacement actions. By default relative detrend is only run by relative_* actions.")
@@ -88,7 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--interface-x-max", type=float)
     parser.add_argument("--strain-vmin", type=float)
     parser.add_argument("--strain-vmax", type=float)
-    parser.add_argument("--include-reference-npy", action="store_true", help="For clean_npy only: also remove shared reference NPY cache files.")
+    parser.add_argument("--include-reference-npy", action="store_true", help="For cleanup actions: also remove explicitly exported reference NPY/data.h5 copies; reference_cache.npz is preserved.")
     parser.add_argument("--a", type=float)
     parser.add_argument("--b", type=float)
     parser.add_argument("--gamma", type=float)
@@ -253,6 +255,33 @@ def clean_generated_npy(output_root: str | Path, sample_id: str, *, include_refe
     return count
 
 
+def clean_intermediate_data(output_root: str | Path, sample_id: str, *, include_reference: bool = False) -> int:
+    """Remove per-image numerical intermediates while preserving final merged strain HDF5 files."""
+    root = Path(output_root).resolve()
+    sample_root = (root / sample_id).resolve()
+    if sample_root != root and root not in sample_root.parents:
+        raise RuntimeError(f"refuse to clean intermediate data outside output root: {sample_root}")
+    count = 0
+    if sample_root.exists():
+        for path in sample_root.rglob("*"):
+            if not path.is_file():
+                continue
+            preserve_final = path.name == "merged_strain.h5" and any(part.startswith("Merge") for part in path.relative_to(sample_root).parts)
+            if preserve_final:
+                continue
+            if path.name in {"data.h5", "results.h5"} or path.suffix == ".npy" or path.name.startswith(".tmp_"):
+                path.unlink()
+                count += 1
+    if include_reference:
+        reference_root = (root / "reference").resolve()
+        if reference_root.exists():
+            for path in reference_root.rglob("*"):
+                if path.is_file() and (path.name == "data.h5" or path.suffix == ".npy"):
+                    path.unlink()
+                    count += 1
+    return count
+
+
 def main() -> int:
     args = build_parser().parse_args()
     if args.action in {"merge", "merge_displacement"}:
@@ -272,6 +301,7 @@ def main() -> int:
             strain_vmax=args.strain_vmax if args.strain_vmax is not None else 0.015,
             remove_amorphous_png=args.merge_remove_amorphous,
             seam_trim_nm=args.merge_seam_trim_nm if args.merge_trim_seams else 0.0,
+            strain_only=args.merge_strain_only,
         )
         if args.action == "merge_displacement":
             result = merge_displacement_then_strain(args.output_root, sample_id, source=args.merge_displacement_source, **common)
@@ -286,6 +316,11 @@ def main() -> int:
         sample_id = Path(args.sample).name if Path(args.sample).exists() else args.sample
         count = clean_generated_npy(args.output_root, sample_id, include_reference=args.include_reference_npy)
         print(f"Deleted {count} generated NPY file(s).")
+        return 0
+    if args.action == "clean_intermediate":
+        sample_id = Path(args.sample).name if Path(args.sample).exists() else args.sample
+        count = clean_intermediate_data(args.output_root, sample_id, include_reference=args.include_reference_npy)
+        print(f"Deleted {count} intermediate numerical file(s); final merged_strain.h5 files were preserved.")
         return 0
     sample_id, sample_folder = resolve_sample_folder(args.sample, args.data_root)
     cfg = configure(args, sample_id)

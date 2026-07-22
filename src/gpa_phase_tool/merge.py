@@ -15,6 +15,7 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import Normalize
 
 from .export import _resolve_range, downsample_for_preview, write_json
+from .storage import H5_FILENAME, read_h5_array, write_h5_values
 from .strain import compute_strain_from_displacement
 
 
@@ -79,11 +80,17 @@ def _candidate_paths(image_folder: Path, relative_stem: str) -> tuple[Path, Path
 def _load_npy_or_png(image_folder: Path, relative_stem: str, *, require_npy: bool) -> np.ndarray:
     categorized, legacy = _candidate_paths(image_folder, relative_stem)
     for stem in (categorized, legacy):
+        h5_path = stem.parent / H5_FILENAME
+        if h5_path.exists():
+            try:
+                return read_h5_array(h5_path, stem.name, dtype=np.float32)
+            except KeyError:
+                pass
         npy_path = stem.with_suffix(".npy")
         if npy_path.exists():
             return np.asarray(np.load(npy_path, mmap_mode="r"), dtype=np.float32)
     if require_npy:
-        raise FileNotFoundError(f"missing numerical array for merge: {relative_stem}. Run with --export both or save the corresponding NPY first.")
+        raise FileNotFoundError(f"missing numerical array for merge: {relative_stem}. Run with --export both to create the category data.h5 first.")
     for stem in (categorized, legacy):
         png_path = stem.with_suffix(".png")
         if png_path.exists():
@@ -288,6 +295,7 @@ def merge_sample_results(
     strain_vmax: float = 0.015,
     remove_amorphous_png: bool = False,
     seam_trim_nm: float = 0.0,
+    strain_only: bool = False,
 ) -> MergeResult:
     sample_folder = Path(output_root) / sample_id
     if not sample_folder.exists():
@@ -302,8 +310,14 @@ def merge_sample_results(
     warnings: list[str] = []
     axis_payload: dict[str, Any] = {}
     alignment_payload: dict[str, Any] = {"mode": "bottom"}
+    final_data_path = merge_folder / "merged_strain.h5"
+    if save_npy:
+        final_data_path.unlink(missing_ok=True)
+    selected_targets = {
+        name: spec for name, spec in MERGE_TARGETS.items() if not strain_only or "epsilon_" in name
+    }
 
-    for output_name, (relative_stem, title, cmap, percentile) in MERGE_TARGETS.items():
+    for output_name, (relative_stem, title, cmap, percentile) in selected_targets.items():
         arrays = []
         try:
             for folder in image_folders:
@@ -326,9 +340,10 @@ def merge_sample_results(
             raise ValueError("--merge-remove-amorphous requires interface alignment")
         x_nm, y_nm, extent, axis_warnings = _axis_from_metadata(image_folders, merged, alignment_payload)
         warnings.extend(axis_warnings)
-        if save_npy:
-            np.save(merge_folder / f"{output_name}.npy", merged)
-            written.append(str(merge_folder / f"{output_name}.npy"))
+        if save_npy and "epsilon_" in output_name:
+            write_h5_values(final_data_path, {output_name: merged})
+            if str(final_data_path) not in written:
+                written.append(str(final_data_path))
         if save_png:
             path, vmin, vmax = _save_merge_mapping_png(
                 merge_folder / f"{output_name}.png",
@@ -351,7 +366,7 @@ def merge_sample_results(
                 vmax=vmax,
             )
             written.append(str(colorbar_path))
-        if output_name == "merge_input_image":
+        if not axis_payload:
             axis_payload = {
                 "extent_nm": list(extent),
                 "nx": int(merged.shape[1]),
@@ -361,10 +376,18 @@ def merge_sample_results(
                 "y_min_nm": float(np.nanmin(y_nm)) if y_nm.size else 0.0,
                 "y_max_nm": float(np.nanmax(y_nm)) if y_nm.size else 0.0,
             }
-            if save_npy:
-                np.save(merge_folder / "merge_x_nm.npy", x_nm)
-                np.save(merge_folder / "merge_y_nm.npy", y_nm)
-                written.extend([str(merge_folder / "merge_x_nm.npy"), str(merge_folder / "merge_y_nm.npy")])
+
+    if save_npy:
+        write_h5_values(
+            final_data_path,
+            {
+                "sample_id": sample_id,
+                "dx_nm": float(x_nm[1] - x_nm[0]) if x_nm.size > 1 else 0.0,
+                "dy_nm": float(abs(y_nm[1] - y_nm[0])) if y_nm.size > 1 else 0.0,
+                "extent_nm": list(extent),
+                "strain_range": [strain_vmin, strain_vmax],
+            },
+        )
 
     write_json(
         merge_folder / "merge_metadata.json",
@@ -376,7 +399,9 @@ def merge_sample_results(
             "alignment": alignment_payload,
             "strain_range": [strain_vmin, strain_vmax],
             "remove_amorphous_png": remove_amorphous_png,
-            "targets": list(MERGE_TARGETS),
+            "targets": list(selected_targets),
+            "numerical_output": str(final_data_path) if save_npy else None,
+            "strain_only": strain_only,
             "warnings": sorted(set(warnings)),
         },
     )
@@ -406,6 +431,7 @@ def merge_displacement_then_strain(
     strain_vmax: float = 0.015,
     remove_amorphous_png: bool = False,
     seam_trim_nm: float = 0.0,
+    strain_only: bool = True,
 ) -> MergeResult:
     if source not in DISPLACEMENT_PATHS:
         raise ValueError(f"unsupported displacement merge source: {source}")
@@ -433,12 +459,12 @@ def merge_displacement_then_strain(
         return merged, alignment
 
     ux_array, alignment = merge_component(ux_stem)
-    ux_path = folder / ("merged_ux_nm.npy" if save_npy else ".tmp_merged_ux_nm.npy")
+    ux_path = folder / ".tmp_merged_ux_nm.npy"
     np.save(ux_path, ux_array)
     del ux_array
     ux = np.load(ux_path, mmap_mode="r")
     uy_array, uy_alignment = merge_component(uy_stem)
-    uy_path = folder / ("merged_uy_nm.npy" if save_npy else ".tmp_merged_uy_nm.npy")
+    uy_path = folder / ".tmp_merged_uy_nm.npy"
     np.save(uy_path, uy_array)
     del uy_array
     uy = np.load(uy_path, mmap_mode="r")
@@ -452,7 +478,7 @@ def merge_displacement_then_strain(
     dx_nm = next(float(item["dx_nm"]) for item in metadata if float(item.get("dx_nm", 0)) > 0)
     dy_nm = next(float(item["dy_nm"]) for item in metadata if float(item.get("dy_nm", 0)) > 0)
     strain_names = ["merged_epsilon_xx", "merged_epsilon_yy", "merged_epsilon_xy", "merged_rotation_xy"]
-    strain_paths = [folder / (f"{name}.npy" if save_npy else f".tmp_{name}.npy") for name in strain_names]
+    strain_paths = [folder / f".tmp_{name}.npy" for name in strain_names]
     if ux.size <= 20_000_000:
         for path, values in zip(strain_paths, compute_strain_from_displacement(ux, uy, dx_nm, dy_nm)):
             np.save(path, values)
@@ -483,12 +509,14 @@ def merge_displacement_then_strain(
         "merged_rotation_xy": (rotation, "Rotation from merged displacement"),
     }
     written: list[str] = []
+    final_data_path = folder / "merged_strain.h5"
+    if save_npy:
+        final_data_path.unlink(missing_ok=True)
     for name, (array, title) in values.items():
-        if save_npy:
-            target = folder / f"{name}.npy"
-            if not target.exists():
-                np.save(target, array)
-            written.append(str(target))
+        if save_npy and "epsilon_" in name:
+            write_h5_values(final_data_path, {name: array})
+            if str(final_data_path) not in written:
+                written.append(str(final_data_path))
         if save_png:
             path, vmin, vmax = _save_merge_mapping_png(
                 folder / f"{name}.png",
@@ -505,11 +533,19 @@ def merge_displacement_then_strain(
             written.append(str(path))
             colorbar = _save_merge_colorbar_png(folder / f"{name}_colorbar.png", title=title, cmap="coolwarm", vmin=vmin, vmax=vmax)
             written.append(str(colorbar))
-    if save_npy:
-        np.save(folder / "merge_x_nm.npy", x_nm)
-        np.save(folder / "merge_y_nm.npy", y_nm)
-        written.extend([str(folder / "merge_x_nm.npy"), str(folder / "merge_y_nm.npy")])
     metadata_path = folder / "merge_metadata.json"
+    if save_npy:
+        write_h5_values(
+            final_data_path,
+            {
+                "sample_id": sample_id,
+                "source": source,
+                "dx_nm": dx_nm,
+                "dy_nm": dy_nm,
+                "extent_nm": list(extent),
+                "strain_range": [strain_vmin, strain_vmax],
+            },
+        )
     write_json(
         metadata_path,
         {
@@ -521,11 +557,17 @@ def merge_displacement_then_strain(
             "fill_missing": fill_missing,
             "strain_range": [strain_vmin, strain_vmax],
             "remove_amorphous_png": remove_amorphous_png,
+            "strain_only": True,
+            "numerical_output": str(final_data_path) if save_npy else None,
             "warnings": sorted(set(warnings)),
         },
     )
     written.append(str(metadata_path))
-    if not save_npy:
-        for path in [ux_path, uy_path, *strain_paths]:
-            path.unlink(missing_ok=True)
+    for array in (ux, uy, exx, eyy, exy, rotation):
+        mmap = getattr(array, "_mmap", None)
+        if mmap is not None:
+            mmap.close()
+    del values, ux, uy, exx, eyy, exy, rotation
+    for path in [ux_path, uy_path, *strain_paths]:
+        path.unlink(missing_ok=True)
     return MergeResult(folder, written, [image_folder.name for image_folder in image_folders], sorted(set(warnings)))

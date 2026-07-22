@@ -1,6 +1,7 @@
+import h5py
 import numpy as np
 
-from gpa_group import clean_generated_npy
+from gpa_group import clean_generated_npy, clean_intermediate_data
 from gpa_phase_tool.interface import fit_horizontal_interface
 from gpa_phase_tool.self_correction import SelfReference, apply_self_correction
 
@@ -50,3 +51,22 @@ def test_clean_npy_is_scoped_to_requested_results(tmp_path):
     assert clean_generated_npy(tmp_path / "results", "sample") == 1
     assert not sample_file.exists()
     assert reference_file.exists()
+
+
+def test_clean_intermediate_preserves_only_final_merged_strain(tmp_path):
+    results = tmp_path / "results"
+    intermediate = results / "sample" / "view" / "raw" / "data.h5"
+    legacy = results / "sample" / "view" / "raw" / "legacy.npy"
+    final = results / "sample" / "Merge" / "merged_strain.h5"
+    reference = results / "reference" / "data.h5"
+    for path in (intermediate, final, reference):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with h5py.File(path, "w") as handle:
+            handle.create_dataset("epsilon_xx", data=np.ones((2, 2)))
+    np.save(legacy, np.ones(1))
+
+    assert clean_intermediate_data(results, "sample") == 2
+    assert not intermediate.exists()
+    assert not legacy.exists()
+    assert final.exists()
+    assert reference.exists()

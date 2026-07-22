@@ -21,31 +21,33 @@ from pathlib import Path
 #    .\.venv\Scripts\python.exe scripts\process_remaining_samples.py
 #    或激活虚拟环境后：python scripts\process_remaining_samples.py
 # =============================================================================
-PROCESS_SCOPE = "all"  # 只能写 "all" 或 "single"
-SINGLE_SAMPLE = "5-20251219-etch-1100nm"
+PROCESS_SCOPE = "single"  # 只能写 "all" 或 "single"
+SINGLE_SAMPLE = "5-20260105-etch-1100nm"
 SKIP_SAMPLES: list[str] = []  # 批量模式下不处理的样品名；例如 ["Sample01"]
 
 # GPA 单图/整组处理选项
-WITH_RELATIVE_DETREND = False
-WITH_SELF_CORRECTION = False
+WITH_RELATIVE_DETREND = True
+WITH_SELF_CORRECTION = True
 MASK_UNWRAPPED_PHASE = False
 VALID_MASK_THRESHOLD = 0.15
-STRAIN_VMIN = -0.015
+STRAIN_VMIN = -0.005
 STRAIN_VMAX = 0.015
 
 # 拼接选项
 RUN_DIRECT_STRAIN_MERGE = True
-RUN_DISPLACEMENT_MERGE = False
+RUN_DISPLACEMENT_MERGE = True
 DISPLACEMENT_MERGE_SOURCE = "system_corrected"
-MERGE_REMOVE_AMORPHOUS = False
-MERGE_TRIM_SEAMS = False
+MERGE_STRAIN_ONLY = True
+MERGE_REMOVE_AMORPHOUS = True
+MERGE_TRIM_SEAMS = True
 MERGE_SEAM_TRIM_NM = 3.0
-MERGE_FILL = "nearest"
+MERGE_FILL = "nan"
 
-# 输出选项。full 必须保留 NPY 到所有拼接结束；CLEAN_NPY 会在最后清理。
+# 输出选项。命令中的 legacy "npy" 表示压缩 HDF5 数值数据，不再生成逐数组 NPY。
+# full 必须保留 HDF5 到所有拼接结束；CLEAN_INTERMEDIATE_DATA 会在最后删除单图中间数据。
 FULL_EXPORT = "both"
-MERGE_EXPORT = "png"
-CLEAN_NPY = True
+MERGE_EXPORT = "both"
+CLEAN_INTERMEDIATE_DATA = True
 INCLUDE_REFERENCE_NPY_IN_CLEANUP = False
 
 # 路径通常不需要修改。
@@ -74,11 +76,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--reference-dir", default=REFERENCE_DIR)
     parser.add_argument("--output-root", default=OUTPUT_ROOT)
     parser.add_argument("--skip", action="append", default=None, help="Sample to skip in all-samples mode; repeat as needed.")
-    parser.add_argument("--with-relative-detrend", action="store_true")
-    parser.add_argument("--with-self-correction", action="store_true")
+    relative_group = parser.add_mutually_exclusive_group()
+    relative_group.add_argument("--with-relative-detrend", dest="relative_detrend", action="store_true")
+    relative_group.add_argument("--without-relative-detrend", dest="relative_detrend", action="store_false")
+    self_group = parser.add_mutually_exclusive_group()
+    self_group.add_argument("--with-self-correction", dest="self_correction", action="store_true")
+    self_group.add_argument("--without-self-correction", dest="self_correction", action="store_false")
     parser.add_argument("--mask-unwrapped-phase", action="store_true")
     parser.add_argument("--valid-mask-threshold", type=float)
-    parser.add_argument("--with-displacement-merge", action="store_true")
+    displacement_group = parser.add_mutually_exclusive_group()
+    displacement_group.add_argument("--with-displacement-merge", dest="displacement_merge", action="store_true")
+    displacement_group.add_argument("--without-displacement-merge", dest="displacement_merge", action="store_false")
     parser.add_argument("--merge-displacement-source", choices=["raw", "system_corrected", "self_corrected", "relative_detrended"])
     parser.add_argument("--skip-direct-merge", action="store_true")
     parser.add_argument("--merge-remove-amorphous", action="store_true")
@@ -86,8 +94,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--merge-seam-trim-nm", type=float)
     parser.add_argument("--strain-vmin", type=float)
     parser.add_argument("--strain-vmax", type=float)
-    parser.add_argument("--keep-npy", action="store_true")
+    parser.add_argument("--keep-npy", action="store_true", help="Legacy name: keep per-image intermediate HDF5/NPY data.")
     parser.add_argument("--include-reference-npy", action="store_true")
+    parser.set_defaults(relative_detrend=None, self_correction=None, displacement_merge=None)
     return parser
 
 
@@ -140,19 +149,19 @@ def main() -> int:
     if args.skip:
         skipped.update(args.skip)
 
-    with_relative = WITH_RELATIVE_DETREND or args.with_relative_detrend
-    with_self = WITH_SELF_CORRECTION or args.with_self_correction
+    with_relative = WITH_RELATIVE_DETREND if args.relative_detrend is None else args.relative_detrend
+    with_self = WITH_SELF_CORRECTION if args.self_correction is None else args.self_correction
     mask_phase = MASK_UNWRAPPED_PHASE or args.mask_unwrapped_phase
     valid_threshold = args.valid_mask_threshold if args.valid_mask_threshold is not None else VALID_MASK_THRESHOLD
     run_direct_merge = RUN_DIRECT_STRAIN_MERGE and not args.skip_direct_merge
-    run_displacement_merge = RUN_DISPLACEMENT_MERGE or args.with_displacement_merge
+    run_displacement_merge = RUN_DISPLACEMENT_MERGE if args.displacement_merge is None else args.displacement_merge
     displacement_source = args.merge_displacement_source or DISPLACEMENT_MERGE_SOURCE
     remove_amorphous = MERGE_REMOVE_AMORPHOUS or args.merge_remove_amorphous
     trim_seams = MERGE_TRIM_SEAMS or args.merge_trim_seams
     seam_trim_nm = args.merge_seam_trim_nm if args.merge_seam_trim_nm is not None else MERGE_SEAM_TRIM_NM
     strain_vmin = args.strain_vmin if args.strain_vmin is not None else STRAIN_VMIN
     strain_vmax = args.strain_vmax if args.strain_vmax is not None else STRAIN_VMAX
-    clean_npy = CLEAN_NPY and not args.keep_npy
+    clean_intermediate = CLEAN_INTERMEDIATE_DATA and not args.keep_npy
 
     validate_settings(
         with_relative=with_relative,
@@ -219,6 +228,8 @@ def main() -> int:
                 merge_common.append("--merge-remove-amorphous")
             if trim_seams:
                 merge_common.extend(["--merge-trim-seams", "--merge-seam-trim-nm", str(seam_trim_nm)])
+            if MERGE_STRAIN_ONLY:
+                merge_common.append("--merge-strain-only")
 
             if run_direct_merge:
                 run_command([sys.executable, "gpa_group.py", "merge", name, *merge_common])
@@ -234,8 +245,8 @@ def main() -> int:
                         *merge_common,
                     ]
                 )
-            if clean_npy:
-                clean_command = [sys.executable, "gpa_group.py", "clean_npy", name, "--output-root", args.output_root]
+            if clean_intermediate:
+                clean_command = [sys.executable, "gpa_group.py", "clean_intermediate", name, "--output-root", args.output_root]
                 if INCLUDE_REFERENCE_NPY_IN_CLEANUP or args.include_reference_npy:
                     clean_command.append("--include-reference-npy")
                 run_command(clean_command)

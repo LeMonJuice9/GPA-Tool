@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import h5py
+
 from gpa_phase_tool.models import GPAConfig, GVectorConfig, MaskConfig, OutputConfig
 from gpa_phase_tool.pipeline import context_from_image, export_results, run_displacement_strain, run_raw_phase
 from gpa_phase_tool.synthetic import synthetic_image_data_lattice
@@ -18,9 +20,13 @@ def test_output_tree_and_state_persistence(tmp_path):
     folder = Path(tmp_path) / "synthetic_lattice"
     assert (folder / "metadata.json").exists()
     assert (folder / "stage_state.json").exists()
-    assert (folder / "results.h5").exists()
-    assert (folder / "02_raw_phase" / "g1_unwrapped.npy").exists()
+    assert not (folder / "results.h5").exists()
+    raw_h5 = folder / "02_raw_phase" / "data.h5"
+    assert raw_h5.exists()
+    with h5py.File(raw_h5, "r") as handle:
+        assert "g1_unwrapped" in handle
     assert (folder / "02_raw_phase" / "png" / "g1_wrapped.png").exists()
     assert (folder / "02_raw_phase" / "png" / "g2_unwrapped.png").exists()
-    assert (folder / "05_displacement_strain" / "ux_nm.npy").exists()
+    with h5py.File(folder / "05_displacement_strain" / "data.h5", "r") as handle:
+        assert "ux_nm" in handle
     assert (folder / "05_displacement_strain" / "png" / "epsilon_xx.png").exists()

@@ -7,7 +7,8 @@
 #
 # 可选功能：改为 $true 即启用；$false 使用当前 GPA 默认行为。
 # 默认不做 relative detrend、self correction、valid-mask phase、位移优先拼接、
-# 非晶 PNG 裁除或接缝裁边；默认会做常规应变拼接并在最后删除样品 NPY。
+# 非晶 PNG 裁除或接缝裁边；默认会做常规应变拼接、保留 merged_strain.h5，
+# 并在最后删除每张图的中间 data.h5。legacy "npy" 选项现表示 HDF5 数值导出。
 #
 # 运行方法（在项目根目录打开 PowerShell）：
 #   .\scripts\process_remaining_samples.ps1
@@ -29,11 +30,12 @@ $StrainVmax = 0.015
 $RunDirectStrainMerge = $true
 $RunDisplacementMerge = $false
 $DisplacementMergeSource = "system_corrected"
+$MergeStrainOnly = $true
 $MergeRemoveAmorphous = $false
 $MergeTrimSeams = $false
 $MergeSeamTrimNm = 3.0
 
-$CleanNpy = $true
+$CleanIntermediateData = $true
 $IncludeReferenceNpyInCleanup = $false
 
 $DataRoot = "data/raw"
@@ -77,8 +79,9 @@ if ($MergeRemoveAmorphous) { $Arguments += "--merge-remove-amorphous" }
 if ($MergeTrimSeams) {
     $Arguments += @("--merge-trim-seams", "--merge-seam-trim-nm", [string]$MergeSeamTrimNm)
 }
+if ($MergeStrainOnly) { $Arguments += "--merge-strain-only" }
 $Arguments += @("--strain-vmin", [string]$StrainVmin, "--strain-vmax", [string]$StrainVmax)
-if (-not $CleanNpy) { $Arguments += "--keep-npy" }
+if (-not $CleanIntermediateData) { $Arguments += "--keep-npy" }
 if ($IncludeReferenceNpyInCleanup) { $Arguments += "--include-reference-npy" }
 
 Push-Location $Workspace
