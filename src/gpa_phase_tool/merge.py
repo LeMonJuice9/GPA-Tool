@@ -386,6 +386,11 @@ def merge_sample_results(
                 "dy_nm": float(abs(y_nm[1] - y_nm[0])) if y_nm.size > 1 else 0.0,
                 "extent_nm": list(extent),
                 "strain_range": [strain_vmin, strain_vmax],
+                "interface_y_nm": (
+                    float(alignment_payload["target_interface_y_nm"])
+                    if alignment_payload.get("mode") == "amorphous_crystal_interface"
+                    else np.nan
+                ),
             },
         )
 
@@ -544,6 +549,11 @@ def merge_displacement_then_strain(
                 "dy_nm": dy_nm,
                 "extent_nm": list(extent),
                 "strain_range": [strain_vmin, strain_vmax],
+                "interface_y_nm": (
+                    float(alignment["target_interface_y_nm"])
+                    if alignment.get("mode") == "amorphous_crystal_interface"
+                    else np.nan
+                ),
             },
         )
     write_json(
