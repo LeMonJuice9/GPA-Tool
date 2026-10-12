@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+from gpa_phase_tool.export import write_json
 from gpa_phase_tool.flat_export import export_flat_context, flat_image_folder
 from gpa_phase_tool.io_dm import scan_dm3
 from gpa_phase_tool.merge import merge_displacement_then_strain, merge_sample_results
@@ -22,10 +23,12 @@ from gpa_phase_tool.pipeline import (
     run_system_correction,
 )
 from gpa_phase_tool.reference_average import build_average_reference_model
+from gpa_phase_tool.raw_stitch import stitch_raw_dm3
 from gpa_phase_tool.self_correction import SelfReference
 
 
 ACTION_PREFIXES = {
+    "stitch_raw": None,
     "read": ("input_",),
     "save_input_png": ("input_",),
     "save_input_npy": ("input_",),
@@ -70,6 +73,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--recursive", action="store_true", help="Recursively scan sample/reference folders.")
     parser.add_argument("--export", choices=["png", "npy", "both", "none"], default="png", help="Export format. The legacy 'npy' choice now writes compressed HDF5 numerical data.")
     parser.add_argument("--png-max-pixels", type=int, default=4_000_000)
+    parser.add_argument("--stitch-file", action="append", default=None, help="For stitch_raw: include a DM3 whose filename contains this text; repeat to select multiple files.")
+    parser.add_argument("--stitch-overlap-nm", type=float, default=10.0, help="Expected adjacent-image overlap width in nm.")
+    parser.add_argument("--stitch-overlap-tolerance-nm", type=float, default=2.0, help="Search tolerance around the expected overlap width in nm.")
+    parser.add_argument("--stitch-max-vertical-shift-nm", type=float, default=5.0, help="Maximum absolute vertical translation allowed during stitching.")
+    parser.add_argument("--stitch-min-correlation", type=float, default=0.65, help="Reject a pair below this normalized overlap correlation.")
+    parser.add_argument("--stitch-blend", choices=["cosine", "hard_seam"], default="cosine")
     parser.add_argument("--merge-fill", choices=["nearest", "nan"], default="nearest", help="How to fill missing top areas when views have different pixel heights.")
     parser.add_argument("--merge-alignment", choices=["interface", "bottom"], default="interface", help="Align views by the fitted amorphous/crystal interface (default), or retain legacy bottom alignment.")
     parser.add_argument("--merge-displacement-source", choices=["raw", "system_corrected", "self_corrected", "relative_detrended"], default="system_corrected")
@@ -284,6 +293,56 @@ def clean_intermediate_data(output_root: str | Path, sample_id: str, *, include_
 
 def main() -> int:
     args = build_parser().parse_args()
+    if args.action == "stitch_raw":
+        sample_id, sample_folder = resolve_sample_folder(args.sample, args.data_root)
+        files = scan_dm3(sample_folder, pattern=args.pattern, recursive=args.recursive)
+        if args.stitch_file:
+            selectors = list(args.stitch_file)
+            missing = [selector for selector in selectors if not any(selector in path.name for path in files)]
+            if missing:
+                raise FileNotFoundError(f"--stitch-file selector(s) matched no DM3: {', '.join(missing)}")
+            files = [path for path in files if any(selector in path.name for selector in selectors)]
+        if len(files) < 2:
+            raise ValueError("stitch_raw requires at least two selected DM3 files")
+        print(f"Stitching {len(files)} DM3 image(s): {' -> '.join(path.name for path in files)}", flush=True)
+        stitch_folder = Path(args.output_root) / sample_id / "StitchedRaw"
+        try:
+            result = stitch_raw_dm3(
+                files,
+                stitch_folder,
+                overlap_nm=args.stitch_overlap_nm,
+                overlap_tolerance_nm=args.stitch_overlap_tolerance_nm,
+                max_vertical_shift_nm=args.stitch_max_vertical_shift_nm,
+                min_correlation=args.stitch_min_correlation,
+                blend=args.stitch_blend,
+                png_max_pixels=args.png_max_pixels,
+            )
+        except Exception as exc:
+            stitch_folder.mkdir(parents=True, exist_ok=True)
+            write_json(
+                stitch_folder / "stitch_failed.json",
+                {
+                    "status": "FAILED",
+                    "source_images": [str(path) for path in files],
+                    "requested_overlap_nm": args.stitch_overlap_nm,
+                    "overlap_tolerance_nm": args.stitch_overlap_tolerance_nm,
+                    "max_vertical_shift_nm": args.stitch_max_vertical_shift_nm,
+                    "min_correlation": args.stitch_min_correlation,
+                    "blend": args.stitch_blend,
+                    "error": str(exc),
+                },
+            )
+            print(f"  FAILED: {exc}")
+            print(f"  QC: {stitch_folder / 'stitch_failed.json'}")
+            return 1
+        print(f"  OK: {result.tiff_path} shape={result.shape}, pixel={result.dx_nm:.9g} nm")
+        print(f"  PNG: {result.png_path}")
+        for pair in result.pair_alignments:
+            print(
+                f"  {pair.left_image} -> {pair.right_image}: overlap={pair.overlap_nm:.4f} nm, "
+                f"dy={pair.vertical_shift_nm:.4f} nm, corr={pair.correlation:.5f}"
+            )
+        return 0
     if args.action in {"merge", "merge_displacement"}:
         if args.merge_seam_trim_nm <= 0:
             raise ValueError("--merge-seam-trim-nm must be positive")

@@ -382,6 +382,47 @@ python gpa_group.py clean_intermediate Sample01 --output-root results
 
 旧版 `clean_npy` 命令仍可用于只删除遗留 NPY。共享 `reference_cache.npz` 不会被清理，后续仍可直接复用。
 
+### 4.6 直接拼接原始 TEM 图像（不运行 GPA）
+
+`stitch_raw` 是独立的低内存前置动作：按文件名排序逐张读取 DM3，只保留当前累计图和下一张图，利用相邻图的左右重叠区做平移配准、亮度线性匹配和融合。完成后立即写盘并退出，不计算 FFT、phase、位移或应变，也不执行 reference/background 处理。
+
+```bash
+python gpa_group.py stitch_raw Sample01 --data-root data/raw --output-root results --stitch-overlap-nm 10
+```
+
+重叠宽度不是 10 nm 时直接修改 `--stitch-overlap-nm`；程序默认在该值左右 `2 nm` 内搜索：
+
+```bash
+python gpa_group.py stitch_raw Sample01 --data-root data/raw --output-root results --stitch-overlap-nm 7.5 --stitch-overlap-tolerance-nm 1.5
+```
+
+只选择指定图片时重复使用 `--stitch-file`。例如只验证 0001 和 0002：
+
+```bash
+python gpa_group.py stitch_raw "TSV Last-20260928" --data-root data/raw --output-root results --stitch-file "0001.dm3" --stitch-file "0002.dm3" --stitch-overlap-nm 10
+```
+
+其他可选项：
+
+```text
+--stitch-max-vertical-shift-nm 5   允许的最大垂直平移
+--stitch-min-correlation 0.65      低于该相关性时拒绝输出，避免晶格周期误配
+--stitch-blend cosine              余弦权重平滑融合（默认）
+--stitch-blend hard_seam           选择重叠区内最低差值的硬接缝
+```
+
+结果写入 `results/<sample>/StitchedRaw/`：
+
+```text
+stitched_tem.tif       # 无损 float32 数据，保存 nm 像素标尺
+stitched_tem.png       # 降采样预览，不参与后续计算
+stitch_metadata.json   # 每条接缝的重叠宽度、位移、相关性和亮度匹配参数
+```
+
+若任意相邻图未达到相关性阈值，程序不会写出错误的 TIFF/PNG，只保存 `stitch_failed.json` 记录输入参数和拒绝原因。
+
+当前 RosettaSciIO/ncempy 的 DigitalMicrograph 插件只支持读取 DM3，不能可靠写出原生 DM3，因此不伪造 `.dm3` 文件。使用其正式支持的 float32 TIFF；标尺写法兼容 DigitalMicrograph/ImageJ，后续大图 GPA 也将直接读取该 TIFF。
+
 ## 5. 文件输出结构
 
 ```text
@@ -407,6 +448,10 @@ results/
    │  ├─ self_corrected/               # 组内中间图参考矫正结果
    │  └─ relative_detrended/        # 仅明确执行 relative 时存在
    ├─ Camera Ceta 630 kx 0001/
+   ├─ StitchedRaw/                    # 可选：原始 DM3 重叠配准，不运行 GPA
+   │  ├─ stitched_tem.tif
+   │  ├─ stitched_tem.png
+   │  └─ stitch_metadata.json
    ├─ Merge/
       ├─ merge_input_image.png
       ├─ merge_input_image_colorbar.png
