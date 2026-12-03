@@ -1,0 +1,15 @@
+project_id: "TSV Last-20260928"
+workflow: "raw_top_aligned"
+sample: {input_dir: "Data/raw/TSV Last-20260928"}
+g_vectors: {a_inv_nm: 5.20793, b_inv_nm: 3.68256, gamma_deg: 90.0, theta_deg: 0.0}
+processing: {mask_center_mode: "peak", reference_mode: "expected", strain_vmin: -0.015, strain_vmax: 0.015}
+analysis:
+  source: "raw"
+  component: "epsilon_xx"
+  thickness_nm: 5.0
+  region_direction: "x"
+  region_count: 400
+  histogram_bins: 800
+  window_width_nm: 5.0
+  window_step_nm: 2.0
+  criteria_gaussian_sigma_max: 0.01

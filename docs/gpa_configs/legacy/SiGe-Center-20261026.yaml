@@ -1,0 +1,17 @@
+project_id: "SiGe-Center-20261026"
+workflow: "raw_vertical_stack"
+input_dir: "Data/raw/SiGe-Center-20261026"
+views_bottom_to_top: ["bottom 2.55x.dm3", "mid 2.55x.dm3", "top 2.55x.dm3"]
+g_vectors: {a_inv_nm: 4.9991, b_inv_nm: 7.0698, gamma_deg: 90.0, theta_deg: 0.0, mask_center_mode: "peak", reference_mode: "expected", refine_peak: true, search_radius_inv_nm: 0.35}
+mask: {spatial_resolution_fwhm_nm: 2.0, truncate_sigma: 3.0}
+phase: {convention_sign: -1, unwrap: true, amplitude_threshold_relative: 0.15, apply_valid_mask_to_unwrapped: false}
+interface: {enabled: true, x_min_nm: 20.0, x_max_nm: 38.0, min_column_valid_fraction: 0.1}
+output: {png_max_pixels: 4000000, strain_vmin: -0.015, strain_vmax: 0.015}
+analysis:
+  components: ["epsilon_xx", "epsilon_yy", "epsilon_xy"]
+  modes: ["region_statistic"]
+  x_range_nm: [10.0, 30.0]
+  region_y_min_nm: 15.0
+  region_direction: "y"
+  region_count: 80
+  histogram_bins: 800

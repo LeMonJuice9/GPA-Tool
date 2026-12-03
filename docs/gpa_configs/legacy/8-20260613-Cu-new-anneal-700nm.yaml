@@ -1,0 +1,5 @@
+project_id: "8-20260613-Cu-new-anneal-700nm"
+workflow: "standard"
+input_dir: "Data/raw/8-20260613-Cu-new-anneal-700nm"
+reference_dir: "Data/reference"
+standard: {export: "both"}

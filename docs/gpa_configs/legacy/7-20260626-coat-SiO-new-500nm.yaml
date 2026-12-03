@@ -1,0 +1,5 @@
+project_id: "7-20260626-coat-SiO-new-500nm"
+workflow: "standard"
+input_dir: "Data/raw/7-20260626-coat-SiO-new-500nm"
+reference_dir: "Data/reference"
+standard: {export: "both"}

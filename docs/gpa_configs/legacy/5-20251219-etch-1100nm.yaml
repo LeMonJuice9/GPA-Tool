@@ -1,0 +1,5 @@
+project_id: "5-20251219-etch-1100nm"
+workflow: "standard"
+input_dir: "Data/raw/5-20251219-etch-1100nm"
+reference_dir: "Data/reference"
+standard: {export: "both"}

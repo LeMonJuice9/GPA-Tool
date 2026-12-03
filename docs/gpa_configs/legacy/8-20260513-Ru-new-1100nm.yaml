@@ -1,0 +1,5 @@
+project_id: "8-20260513-Ru-new-1100nm"
+workflow: "standard"
+input_dir: "Data/raw/8-20260513-Ru-new-1100nm"
+reference_dir: "Data/reference"
+standard: {export: "both"}

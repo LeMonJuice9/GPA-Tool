@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1110" viewBox="0 0 1080 1110" role="img" aria-labelledby="title desc">
+  <title id="title">MergeTEM 相邻图像拼接流程</title>
+  <desc id="desc">按输入顺序逐对读取图像，在指定重叠范围内搜索旋转与位移，用归一化互相关和结构相关性评价，调整整体衬度，融合重叠区域，循环直到保存 TIFF、PNG 和配准记录。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#365d82"/></marker>
+  </defs>
+  <style>
+    .head { font: 700 30px 'Microsoft YaHei','Noto Sans CJK SC',sans-serif; fill: #17334d; }
+    .step { font: 700 20px 'Microsoft YaHei','Noto Sans CJK SC',sans-serif; fill: #17334d; }
+    .detail { font: 16px 'Microsoft YaHei','Noto Sans CJK SC',sans-serif; fill: #36516a; }
+    .tag { font: 700 16px 'Microsoft YaHei','Noto Sans CJK SC',sans-serif; fill: #365d82; }
+    .box { fill: #f2f7fb; stroke: #92adc4; stroke-width: 1.5; rx: 12; }
+    .accent { fill: #e8f2fa; stroke: #6196bf; stroke-width: 1.7; rx: 12; }
+    .out { fill: #edf7f1; stroke: #6fa183; stroke-width: 1.7; rx: 12; }
+    .flow { fill: none; stroke: #365d82; stroke-width: 2.4; marker-end: url(#arrow); }
+    .loop { fill: none; stroke: #6d7f91; stroke-width: 2.2; marker-end: url(#arrow); }
+  </style>
+
+  <text x="540" y="44" text-anchor="middle" class="head">MergeTEM：从重叠识别到大图导出</text>
+  <rect x="210" y="75" width="660" height="82" class="box"/>
+  <text x="540" y="108" text-anchor="middle" class="step">有序输入 + 物理标尺</text>
+  <text x="540" y="136" text-anchor="middle" class="detail">指定横向/纵向、重叠 nm 范围、允许偏移与旋转范围</text>
+
+  <path d="M540 157 V185" class="flow"/>
+  <rect x="210" y="185" width="660" height="82" class="box"/>
+  <text x="540" y="218" text-anchor="middle" class="step">取当前大图与下一张原图</text>
+  <text x="540" y="246" text-anchor="middle" class="detail">纵向拼接时临时转置，以同一套横向算法处理</text>
+
+  <path d="M540 267 V295" class="flow"/>
+  <rect x="210" y="295" width="660" height="92" class="box"/>
+  <text x="540" y="328" text-anchor="middle" class="step">枚举候选旋转角</text>
+  <text x="540" y="356" text-anchor="middle" class="detail">旋转下一张图；原图强度不做配准用的平滑处理</text>
+
+  <path d="M540 387 V415" class="flow"/>
+  <rect x="210" y="415" width="660" height="102" class="accent"/>
+  <text x="540" y="448" text-anchor="middle" class="step">粗搜索：归一化模板匹配</text>
+  <text x="540" y="477" text-anchor="middle" class="detail">仅匹配副本降采样、轻度平滑；在限定重叠范围内找相关峰</text>
+  <text x="540" y="500" text-anchor="middle" class="detail">得到重叠宽度和垂直于拼接方向的位移初值</text>
+
+  <path d="M540 517 V545" class="flow"/>
+  <rect x="210" y="545" width="660" height="105" class="accent"/>
+  <text x="540" y="579" text-anchor="middle" class="step">细搜索：原始分辨率相关性</text>
+  <text x="540" y="608" text-anchor="middle" class="detail">邻域内逐像素搜索；计算原子细节相关与大尺度结构相关</text>
+  <text x="540" y="632" text-anchor="middle" class="detail">选两者平均分最高的角度、重叠宽度和位移</text>
+
+  <path d="M540 650 V678" class="flow"/>
+  <rect x="210" y="678" width="660" height="82" class="box"/>
+  <text x="540" y="711" text-anchor="middle" class="step">质量门槛</text>
+  <text x="540" y="739" text-anchor="middle" class="detail">相关性低则拒绝；best effort 可标记未验证并继续</text>
+
+  <path d="M540 760 V788" class="flow"/>
+  <rect x="210" y="788" width="660" height="105" class="accent"/>
+  <text x="540" y="822" text-anchor="middle" class="step">衬度匹配 + 重叠区融合</text>
+  <text x="540" y="851" text-anchor="middle" class="detail">整图灰度分布相近则保持原衬度，否则用增益/偏置统一</text>
+  <text x="540" y="875" text-anchor="middle" class="detail">默认余弦权重平滑过渡；也可选择硬接缝</text>
+
+  <path d="M210 840 H106 V226 H210" class="loop"/>
+  <text x="88" y="536" text-anchor="middle" class="tag" transform="rotate(-90 88 536)">还有下一张：更新当前大图并重复</text>
+
+  <path d="M540 893 V930" class="flow"/>
+  <rect x="210" y="930" width="660" height="110" class="out"/>
+  <text x="540" y="969" text-anchor="middle" class="step">导出完整拼接结果</text>
+  <text x="540" y="999" text-anchor="middle" class="detail">float32 TIFF：后续 GPA 数值输入；PNG：预览</text>
+  <text x="540" y="1024" text-anchor="middle" class="detail">QC JSON：每对图的重叠、位移、旋转、相关性与衬度记录</text>
+</svg>

@@ -1,0 +1,67 @@
+# 单张理想 Si [110] 晶格图的 GPA 配置；分析现有 PNG，不重新生成晶格。
+# 晶格生成参数位于 Results/Lattice/Si_50nm_20261118-131629-532333/config_used.yaml。
+project_id: Si110_standard_gaussian_noise_1pct
+workflow: GPA1st  # 旧 RunGPA.py 支持单张输入，最终仍封装为 GPA1st HDF5。
+
+input:
+  folder: Results/Lattice/Si_50nm_20261118-131629-532333
+  files:
+    - standard_gaussian_noise_1pct.png
+  dx_nm: 0.01220703125  # 50 nm / 4096 px；来自该批晶格生成记录。
+  dy_nm: 0.01220703125
+
+gpa:
+  g_vectors:
+    # [110] 投影：g1=(2,-2,0) 水平；g2=(004) 竖直。
+    # 纵向 (002)=3.682563 1/nm 在等权理想 Si 点阵中很弱，不用于本次 GPA。
+    a_inv_nm: 5.207930633
+    b_inv_nm: 7.365126128
+    gamma_deg: 90.0
+    theta_deg: 0.0
+    mask_center_mode: peak
+    reference_mode: expected
+    refine_peak: true
+    search_radius_inv_nm: 0.35
+  mask:
+    spatial_resolution_fwhm_nm: 2.0
+    truncate_sigma: 3.0
+  phase:
+    amplitude_threshold_relative: 0.15
+    apply_valid_mask_to_unwrapped: false
+  interface:
+    enabled: false  # 全图都是晶体，不存在非晶/晶体材料界面。
+    x_min_nm: 0.0    # 关闭检测后仅作模型合法占位，不是图像边界窗口。
+    x_max_nm: 50.0
+    min_column_valid_fraction: 0.1
+  system_corrected: false
+  self_corrected: false
+  relative_detrended: false
+  reference_dir: Data/reference
+  png_max_pixels: 4000000
+  strain_vmin: -0.015
+  strain_vmax: 0.015
+
+merge_gpa:
+  axis: x
+  alignment: auto
+  sources: [raw]
+  fields: [ux_nm, uy_nm, epsilon_xx, epsilon_yy, epsilon_xy, rotation_xy]
+  export_png: false  # 单图阶段检查图仍导出；最终数值以 HDF5 为准。
+
+analysis:
+  enabled: false
+  methods: [line_scan, surface_avg, region_statistic, window_scan]
+  source: raw
+  component: epsilon_xx
+  thickness_nm: 5.0
+  region_direction: x
+  region_count: 100
+  histogram_bins: 800
+  window_width_nm: 5.0
+  window_step_nm: 2.0
+  criteria_gaussian_sigma_max: 0.01
+
+output:
+  root: Results
+  overwrite_hdf5: false
+  clean_intermediate_after_merge: true

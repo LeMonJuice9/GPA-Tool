@@ -1,12 +1,15 @@
-# Python environments and bytecode
 .venv/
-venv/
-env/
 __pycache__/
-*.py[cod]
-*$py.class
-
-# Test, coverage, and tool caches
+*.pyc
+*.egg-info/
+build/
+dist/
+*.spec
+*.gpa.json
+Results/*
+!Results/README.md
+Data/raw/
+Data/reference/
 .pytest_cache/
 .test-*/
 .coverage
@@ -17,32 +20,22 @@ htmlcov/
 .hypothesis/
 .tox/
 .nox/
-
-# Packaging artifacts
-build/
-dist/
-*.egg-info/
-
-# GPA input data and generated numerical results
-*.dm3
-*.dm4
-results/
-
-# Local application/tool state
+venv/
+env/
+*$py.class
 .streamlit/secrets.toml
 .matplotlib_cache/
 .agents/
 .codex/
-
-# Logs and temporary files
 *.log
 *.tmp
 *.temp
 ~$*
-
-# IDE and operating-system files
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
 desktop.ini
+*.dm3
+*.dm4
+*.lnk

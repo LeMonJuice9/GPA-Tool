@@ -1,0 +1,5 @@
+project_id: "origin-20260214-Si"
+workflow: "standard"
+input_dir: "Data/raw/origin-20260214-Si"
+reference_dir: "Data/reference"
+standard: {export: "both"}

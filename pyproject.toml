@@ -1,37 +1,18 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "gpa-phase-tool"
-version = "0.1.0"
-description = "DM3 HRTEM GPA phase preprocessing tool"
-readme = "README.md"
+name = "gpatool"
+version = "0.2.0"
+description = "TEM/STEM GPA desktop application and scientific processing"
 requires-python = ">=3.10"
-license = {text = "MIT"}
-authors = [{name = "ThermalLab"}]
-dependencies = [
-  "numpy>=1.24",
-  "scipy>=1.10",
-  "pandas>=2.0",
-  "matplotlib>=3.7",
-  "plotly>=5.18",
-  "scikit-image>=0.21",
-  "h5py>=3.9",
-  "tifffile>=2023.7",
-  "pyyaml>=6.0",
-  "pydantic>=2.0",
-  "streamlit>=1.32",
-]
+dependencies = ["PySide6-Essentials>=6.8,<7", "numpy>=1.24", "scipy>=1.10", "pandas>=2.0", "openpyxl>=3.1", "matplotlib>=3.7", "plotly>=5.18", "scikit-image>=0.21", "h5py>=3.9", "tifffile>=2023.7", "Pillow>=10", "PyYAML>=6.0", "pydantic>=2.0"]
 
 [project.optional-dependencies]
 dm3 = ["rosettasciio>=0.6", "ncempy>=1.11"]
 test = ["pytest>=7.4", "pytest-cov>=4.1"]
 
 [tool.setuptools.packages.find]
-where = ["src"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = ["src"]
-addopts = "-ra"
+include = ["Scripts*"]
+namespaces = true

@@ -1,0 +1,1 @@
+"""TEM image stitching package."""

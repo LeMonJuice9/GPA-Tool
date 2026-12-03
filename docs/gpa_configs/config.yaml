@@ -1,0 +1,78 @@
+# 当前运行项目。日常换样品只需修改此文件；也可在 RunGPA.py 指向 Si.yaml/Ge.yaml。
+project_id: BentSi
+workflow: GPA1st  # Merge1st：先拼TEM；GPA1st：逐图GPA后拼应变
+
+input:
+  folder: Data/raw/BentSi
+  # 文件名须含扩展名；顺序就是拼接顺序。同组可用 .dm3/.png/.jpg/.jpeg/.npy/.tif/.tiff。
+  files:
+    - "STEM HAADF-DF-O-BF 5.00 Mx 0000.jpg"
+    - "STEM HAADF-DF-O-BF 5.00 Mx 0001 HAADF.jpg"
+    - "STEM HAADF-DF-O-BF 5.00 Mx 0002 HAADF.jpg"
+  dx_nm: 0.009765625  # 非DM3必填；本例按20 nm/2048 px估计
+  dy_nm: 0.009765625
+
+gpa:
+  g_vectors:  # Si示例；其他材料须按实际晶格修改
+    a_inv_nm: 5.20793
+    b_inv_nm: 3.68256
+    gamma_deg: 90.0
+    theta_deg: 0.0
+    mask_center_mode: peak
+    reference_mode: expected
+    refine_peak: true
+    search_radius_inv_nm: 0.35
+  mask:
+    spatial_resolution_fwhm_nm: 2.0
+    truncate_sigma: 3.0
+  phase:
+    amplitude_threshold_relative: 0.15
+    apply_valid_mask_to_unwrapped: false
+  interface:  # 仅需非晶/晶体边界时启用
+    enabled: false
+    x_min_nm: 20.0
+    x_max_nm: 40.0
+  # 默认只计算 raw 相位、位移、应变与旋转
+  system_corrected: false
+  self_corrected: false
+  relative_detrended: false
+  reference_dir: Data/reference
+  png_max_pixels: 4000000
+  strain_vmin: -0.015
+  strain_vmax: 0.015
+
+# 注意不同倍率的刻度标尺：非 DM3 需按当前样品填写 input.dx_nm/dy_nm；DM3 读取内置标尺，MergeTEM 会将实际标尺传给后续 GPA。
+merge_tem:  # 仅 Merge1st 使用
+  axis: x
+  overlap_min_nm: 0.1
+  overlap_max_nm: 20
+  max_cross_shift_nm: 10 # 2默认
+  rotation_range_deg: 2 # 1默认
+  rotation_step_deg: 2 # 0,5默认
+  contrast_tolerance: 0.05
+  force_best_effort: true
+
+merge_gpa:  # 仅 GPA1st 使用；source与field均可多选
+  axis: x  # x横向；y纵向
+  alignment: auto  # mask按validMask边界；auto为x时顶部对齐、y时左侧对齐
+  sources: [raw]
+  fields: [epsilon_xx] #epsilon_xx, epsilon_yy, epsilon_xy, rotation_xy
+  export_png: true
+
+analysis:  # DataAnalysis也可独立按HDF5文件或目录运行
+  enabled: false
+  methods: [line_scan, surface_avg, region_statistic, window_scan]  # 四种通用统计；后处理另用 ResultAnalysis.py
+  source: raw
+  component: epsilon_xx
+  thickness_nm: 5.0
+  region_direction: x
+  region_count: 100
+  histogram_bins: 800
+  window_width_nm: 5.0
+  window_step_nm: 2.0
+  criteria_gaussian_sigma_max: 0.01
+
+output:
+  root: Results
+  overwrite_hdf5: true
+  clean_intermediate_after_merge: true  # 最终HDF5写成后删除HDF5/_working中的本次数值缓存

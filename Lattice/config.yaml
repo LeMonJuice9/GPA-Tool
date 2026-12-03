@@ -1,0 +1,31 @@
+# Edit this file, then run run.py directly in Python or an IDE.
+lattice_a_nm: 0.5431
+zone_axis: [1, 1, 0]
+image_x_axis: [1, -1, 0]
+image_y_axis: [0, 0, 1]
+width_nm: 50.0
+height_nm: 50.0
+thickness_nm: 2.0
+image_pixels: 4096          # scalar for square images; or [nx, ny]
+column_sigma_nm: 0.045
+save_truth: false            # true also writes displacement/strain HDF5 per image
+
+cases:
+  - name: strain_x_plus_1pct
+    deformations:
+      - {type: uniform, epsilon_xx: 0.01}
+  - name: strain_y_plus_1pct
+    deformations:
+      - {type: uniform, epsilon_yy: 0.01}
+  - name: strain_xy_plus_1pct
+    deformations:
+      - {type: uniform, epsilon_xx: 0.01, epsilon_yy: 0.01}
+  - name: strain_x_gradient_plus3_to_minus3pct
+    deformations:
+      - {type: gradient, component: xx, axis: x, per_nm: -0.0012}
+  - name: twist_center_1nm_15deg
+    deformations:
+      - {type: local_twist, center_nm: [0.0, 0.0], radius_nm: 1.0, angle_deg: 15.0}
+  - name: standard_gaussian_noise_1pct
+    deformations: []
+    noise: {seed: 42, gaussian_sigma: 0.01}

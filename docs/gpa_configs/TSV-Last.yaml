@@ -1,0 +1,68 @@
+# TSV Last-20260928 四张 DM3：原图内置 0.015842461958527565 nm/px。
+# 在 Python 中调用 run_project("docs/gpa_configs/TSV-Last.yaml")；不改默认 config.yaml。
+project_id: TSV Last-Merge
+workflow: Merge1st
+
+input:
+  folder: Data/raw/TSV Last-20260928
+  files:
+    - "Camera Ceta 630 kx 0001.dm3"
+    - "Camera Ceta 630 kx 0002.dm3"
+    - "Camera Ceta 630 kx 0003.dm3"
+    - "Camera Ceta 630 kx 0004.dm3"
+  dx_nm: 0.015842461958527565  # DM3 内置标尺；此处记录实际数值
+  dy_nm: 0.015842461958527565
+
+gpa:
+  g_vectors:  # 沿用上次 TSV Last 的 Si 参数，仅隔离检验刻度修正
+    a_inv_nm: 5.20793
+    b_inv_nm: 3.68256
+    gamma_deg: 90.0
+    theta_deg: 0.0
+    mask_center_mode: peak
+    reference_mode: expected
+    refine_peak: true
+    search_radius_inv_nm: 0.35
+  mask:
+    spatial_resolution_fwhm_nm: 2.0
+    truncate_sigma: 3.0
+  phase:
+    amplitude_threshold_relative: 0.15
+    apply_valid_mask_to_unwrapped: false
+  interface:
+    enabled: false
+    x_min_nm: 20.0
+    x_max_nm: 40.0
+  system_corrected: false
+  self_corrected: false
+  relative_detrended: false
+  reference_dir: Data/reference
+  png_max_pixels: 4000000
+  strain_vmin: -0.015
+  strain_vmax: 0.015
+
+# 不同倍率不得沿用 BentSi 的 0.009765625 nm/px。
+merge_tem:
+  axis: x
+  overlap_min_nm: 0.1
+  overlap_max_nm: 20
+  max_cross_shift_nm: 10
+  rotation_range_deg: 2
+  rotation_step_deg: 2
+  contrast_tolerance: 0.05
+  force_best_effort: true  # 上次三处接缝均未通过相关阈值；输出后必须检查 QC
+
+merge_gpa:
+  axis: x
+  alignment: auto
+  sources: [raw]
+  fields: [epsilon_xx]  # 沿用上次最终 HDF5 字段；单图 GPA PNG 仍包含全部应变分量
+  export_png: true
+
+analysis:
+  enabled: false
+
+output:
+  root: Results
+  overwrite_hdf5: false  # 新结果已生成；若再次重算并替换，先改为 true
+  clean_intermediate_after_merge: true

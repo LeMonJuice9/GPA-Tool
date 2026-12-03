@@ -1,7 +1,0 @@
-.matplotlib-cache/
-__pycache__/
-tests/__pycache__/
-rawdata/*
-!rawdata/.gitkeep
-result/*
-!result/.gitkeep

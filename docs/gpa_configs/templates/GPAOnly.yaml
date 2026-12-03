@@ -1,0 +1,49 @@
+# 单张图 GPA 模板。先填写图像、真实标尺和当前样品的倒易矢量。
+project_id: MyGPAOnly
+workflow: GPAOnly
+input:
+  folder: .
+  files: []
+  dx_nm: null
+  dy_nm: null
+gpa:
+  g_vectors:
+    a_inv_nm: null
+    b_inv_nm: null
+    gamma_deg: 90.0
+    theta_deg: 0.0
+    mask_center_mode: peak
+    reference_mode: expected
+    refine_peak: true
+    search_radius_inv_nm: 0.35
+  mask:
+    spatial_resolution_fwhm_nm: 2.0
+    truncate_sigma: 3.0
+  phase:
+    amplitude_threshold_relative: 0.15
+    apply_valid_mask_to_unwrapped: false
+  interface:
+    enabled: false
+    x_min_nm: 0.0
+    x_max_nm: 1.0
+  system_corrected: false
+  self_corrected: false
+  relative_detrended: false
+  png_max_pixels: 4000000
+  strain_vmin: -0.015
+  strain_vmax: 0.015
+merge_gpa:
+  axis: x
+  alignment: auto
+  sources: [raw]
+  fields: [ux_nm, uy_nm, epsilon_xx, epsilon_yy, epsilon_xy, rotation_xy]
+  export_png: true
+analysis:
+  enabled: false
+  methods: [line_scan]
+  source: raw
+  component: epsilon_xx
+output:
+  root: Results
+  overwrite_hdf5: false
+  clean_intermediate_after_merge: true

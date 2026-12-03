@@ -1,0 +1,5 @@
+project_id: "8-20260603-Cu-new-700nm"
+workflow: "standard"
+input_dir: "Data/raw/8-20260603-Cu-new-700nm"
+reference_dir: "Data/reference"
+standard: {export: "both"}
